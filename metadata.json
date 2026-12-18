@@ -1,0 +1,6 @@
+{
+  "name": "Pantrywise",
+  "description": "An intelligent family meal planning app that scans your kitchen, generates personalized recipes, optimizes weekly plans and shopping lists, and adapts to your household tastes.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

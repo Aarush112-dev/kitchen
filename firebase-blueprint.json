@@ -1,0 +1,180 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Household preferences, dietary profile, persistent assistant memory, and gamification progress for a single user account.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "householdSize": { "type": "number" },
+        "skillLevel": { "type": "string", "enum": ["Beginner", "Intermediate", "Confident"] },
+        "typicalCookTime": { "type": "number" },
+        "spiceTolerance": { "type": "string", "enum": ["Mild", "Medium", "Spicy"] },
+        "budgetPreference": { "type": "string", "enum": ["Budget-Friendly", "Balanced", "Flexible"] },
+        "goals": { "type": "array" },
+        "onboardingCompleted": { "type": "boolean" },
+        "dietary": { "type": "array" },
+        "allergies": { "type": "array" },
+        "dislikes": { "type": "array" },
+        "favoriteCuisines": { "type": "array" },
+        "favoriteIngredients": { "type": "array" },
+        "equipment": { "type": "array" },
+        "memoryNotes": { "type": "array" },
+        "householdMembers": { "type": "array" },
+        "xp": { "type": "number" },
+        "dailyStreak": { "type": "number" },
+        "weeklyStreak": { "type": "number" },
+        "lastCookedDate": { "type": "string", "maxLength": 32 },
+        "cookedCount": { "type": "number" },
+        "wasteSavedCount": { "type": "number" },
+        "pantryOnlyCount": { "type": "number" },
+        "cuisinesTried": { "type": "array" },
+        "unlockedAchievements": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "displayName", "householdSize", "xp"]
+    },
+    "KitchenItem": {
+      "title": "KitchenItem",
+      "description": "A food ingredient currently stored in the user's fridge, freezer, cupboard, or pantry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Vegetables", "Fruit", "Meat & Fish", "Dairy", "Grains & Pasta", "Pantry & Spices", "Bakery", "Frozen", "Snacks", "Other"] },
+        "area": { "type": "string", "enum": ["Fridge", "Freezer", "Cupboard", "Pantry"] },
+        "quantity": { "type": "string", "maxLength": 40 },
+        "unit": { "type": "string", "maxLength": 40 },
+        "confidence": { "type": "number" },
+        "uncertain": { "type": "boolean" },
+        "expiryDate": { "type": "string", "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "category", "area", "quantity", "unit", "confidence", "uncertain"]
+    },
+    "Recipe": {
+      "title": "Recipe",
+      "description": "A personalized recipe saved or generated for the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 500 },
+        "cuisine": { "type": "string", "maxLength": 60 },
+        "prepTime": { "type": "number" },
+        "cookTime": { "type": "number" },
+        "totalTime": { "type": "number" },
+        "difficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard"] },
+        "servings": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 300 },
+        "dietaryLabels": { "type": "array" },
+        "equipment": { "type": "array" },
+        "ingredients": { "type": "array" },
+        "steps": { "type": "array" },
+        "nutrition": { "type": "object" },
+        "isFavorite": { "type": "boolean" },
+        "timesCooked": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "description", "cuisine", "prepTime", "cookTime", "totalTime", "difficulty", "servings", "isFavorite"]
+    },
+    "MealPlanSlot": {
+      "title": "MealPlanSlot",
+      "description": "A scheduled meal inside the user's weekly Monday-Sunday meal calendar.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "day": { "type": "string", "enum": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] },
+        "mealType": { "type": "string", "enum": ["Breakfast", "Lunch", "Dinner", "Snack"] },
+        "recipeId": { "type": "string", "maxLength": 128 },
+        "recipeTitle": { "type": "string", "maxLength": 140 },
+        "servings": { "type": "number" },
+        "cooked": { "type": "boolean" },
+        "recipeData": { "type": "object" },
+        "feedbackRating": { "type": "number" },
+        "feedbackComment": { "type": "string", "maxLength": 400 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "day", "mealType", "recipeId", "recipeTitle", "servings", "cooked"]
+    },
+    "ShoppingItem": {
+      "title": "ShoppingItem",
+      "description": "A consolidated item on the household shopping list.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "enum": ["Fruit and vegetables", "Meat and fish", "Dairy", "Bakery", "Dry goods", "Frozen", "Other"] },
+        "quantity": { "type": "string", "maxLength": 60 },
+        "unit": { "type": "string", "maxLength": 40 },
+        "checked": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["plan", "manual"] },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "category", "quantity", "checked", "source"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A conversational turn with the personal AI kitchen assistant.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "text": { "type": "string", "maxLength": 6000 },
+        "memoryUpdates": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "role", "text"]
+    },
+    "FeedbackEntry": {
+      "title": "FeedbackEntry",
+      "description": "Saved user rating and analyzed feedback on a cooked meal.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipeId": { "type": "string", "maxLength": 128 },
+        "recipeTitle": { "type": "string", "maxLength": 140 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 500 },
+        "learnedNotes": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "recipeTitle", "rating"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only household preferences, memory, and gamification stats."
+    },
+    "/users/{userId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/KitchenItem" },
+      "description": "Owner-only kitchen ingredient inventory."
+    },
+    "/users/{userId}/recipes/{recipeId}": {
+      "schema": { "$ref": "#/entities/Recipe" },
+      "description": "Owner-only saved and generated recipes."
+    },
+    "/users/{userId}/mealPlan/{slotId}": {
+      "schema": { "$ref": "#/entities/MealPlanSlot" },
+      "description": "Owner-only weekly meal plan slots."
+    },
+    "/users/{userId}/shopping/{itemId}": {
+      "schema": { "$ref": "#/entities/ShoppingItem" },
+      "description": "Owner-only consolidated shopping list items."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Owner-only kitchen assistant chat history."
+    },
+    "/users/{userId}/feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/FeedbackEntry" },
+      "description": "Owner-only cooking feedback entries."
+    }
+  }
+}

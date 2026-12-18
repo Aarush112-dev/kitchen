@@ -1,0 +1,296 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isOptionalBoundedString(data, field, maxLen) {
+      return !(field in data) || isBoundedString(data[field], maxLen);
+    }
+
+    function isBoundedStringList(data, field, maxItems) {
+      return !(field in data) || (
+        data[field] is list &&
+        data[field].size() <= maxItems &&
+        (data[field].size() == 0 || data[field][0] is string)
+      );
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'householdSize', 'xp']) &&
+        data.keys().hasOnly([
+          'ownerId', 'email', 'displayName', 'householdSize', 'skillLevel',
+          'typicalCookTime', 'spiceTolerance', 'budgetPreference', 'goals',
+          'onboardingCompleted', 'dietary', 'allergies', 'dislikes',
+          'favoriteCuisines', 'favoriteIngredients', 'equipment', 'memoryNotes',
+          'householdMembers', 'xp', 'dailyStreak', 'weeklyStreak',
+          'lastCookedDate', 'cookedCount', 'wasteSavedCount', 'pantryOnlyCount',
+          'cuisinesTried', 'unlockedAchievements', 'updatedAt'
+        ]) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isOptionalBoundedString(data, 'email', 200) &&
+        isBoundedString(data.displayName, 100) &&
+        data.householdSize is number && data.householdSize >= 1 && data.householdSize <= 20 &&
+        (!('skillLevel' in data) || data.skillLevel in ['Beginner', 'Intermediate', 'Confident']) &&
+        (!('typicalCookTime' in data) || (data.typicalCookTime is number && data.typicalCookTime >= 5 && data.typicalCookTime <= 240)) &&
+        (!('spiceTolerance' in data) || data.spiceTolerance in ['Mild', 'Medium', 'Spicy']) &&
+        (!('budgetPreference' in data) || data.budgetPreference in ['Budget-Friendly', 'Balanced', 'Flexible']) &&
+        isBoundedStringList(data, 'goals', 15) &&
+        (!('onboardingCompleted' in data) || data.onboardingCompleted is bool) &&
+        isBoundedStringList(data, 'dietary', 20) &&
+        isBoundedStringList(data, 'allergies', 25) &&
+        isBoundedStringList(data, 'dislikes', 40) &&
+        isBoundedStringList(data, 'favoriteCuisines', 25) &&
+        isBoundedStringList(data, 'favoriteIngredients', 40) &&
+        isBoundedStringList(data, 'equipment', 30) &&
+        isBoundedStringList(data, 'memoryNotes', 60) &&
+        (!('householdMembers' in data) || (data.householdMembers is list && data.householdMembers.size() <= 12)) &&
+        data.xp is number && data.xp >= 0 && data.xp <= 1000000 &&
+        (!('dailyStreak' in data) || (data.dailyStreak is number && data.dailyStreak >= 0 && data.dailyStreak <= 10000)) &&
+        (!('weeklyStreak' in data) || (data.weeklyStreak is number && data.weeklyStreak >= 0 && data.weeklyStreak <= 1000)) &&
+        isOptionalBoundedString(data, 'lastCookedDate', 32) &&
+        (!('cookedCount' in data) || (data.cookedCount is number && data.cookedCount >= 0 && data.cookedCount <= 100000)) &&
+        (!('wasteSavedCount' in data) || (data.wasteSavedCount is number && data.wasteSavedCount >= 0 && data.wasteSavedCount <= 100000)) &&
+        (!('pantryOnlyCount' in data) || (data.pantryOnlyCount is number && data.pantryOnlyCount >= 0 && data.pantryOnlyCount <= 100000)) &&
+        isBoundedStringList(data, 'cuisinesTried', 50) &&
+        isBoundedStringList(data, 'unlockedAchievements', 40);
+    }
+
+    // Validation Blueprint: KitchenItem
+    function isValidKitchenItem(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'category', 'area', 'quantity', 'unit', 'confidence', 'uncertain']) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'category', 'area', 'quantity', 'unit',
+          'confidence', 'uncertain', 'expiryDate', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isBoundedString(data.name, 120) && data.name.size() >= 1 &&
+        data.category in ['Vegetables', 'Fruit', 'Meat & Fish', 'Dairy', 'Grains & Pasta', 'Pantry & Spices', 'Bakery', 'Frozen', 'Snacks', 'Other'] &&
+        data.area in ['Fridge', 'Freezer', 'Cupboard', 'Pantry'] &&
+        isBoundedString(data.quantity, 40) &&
+        isBoundedString(data.unit, 40) &&
+        data.confidence is number && data.confidence >= 0 && data.confidence <= 1 &&
+        data.uncertain is bool &&
+        isOptionalBoundedString(data, 'expiryDate', 32) &&
+        isOptionalBoundedString(data, 'notes', 240);
+    }
+
+    // Validation Blueprint: Recipe
+    function isValidRecipe(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'description', 'cuisine', 'prepTime', 'cookTime', 'totalTime', 'difficulty', 'servings', 'isFavorite']) &&
+        data.keys().hasOnly([
+          'ownerId', 'title', 'description', 'cuisine', 'prepTime', 'cookTime',
+          'totalTime', 'difficulty', 'servings', 'imageUrl', 'dietaryLabels',
+          'equipment', 'ingredients', 'steps', 'nutrition', 'isFavorite',
+          'timesCooked', 'createdAt'
+        ]) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isBoundedString(data.title, 140) && data.title.size() >= 1 &&
+        isBoundedString(data.description, 600) &&
+        isBoundedString(data.cuisine, 60) &&
+        data.prepTime is number && data.prepTime >= 0 && data.prepTime <= 1440 &&
+        data.cookTime is number && data.cookTime >= 0 && data.cookTime <= 1440 &&
+        data.totalTime is number && data.totalTime >= 0 && data.totalTime <= 2880 &&
+        data.difficulty in ['Easy', 'Medium', 'Hard'] &&
+        data.servings is number && data.servings >= 1 && data.servings <= 30 &&
+        isOptionalBoundedString(data, 'imageUrl', 300) &&
+        isBoundedStringList(data, 'dietaryLabels', 15) &&
+        isBoundedStringList(data, 'equipment', 20) &&
+        (!('ingredients' in data) || (data.ingredients is list && data.ingredients.size() <= 50)) &&
+        (!('steps' in data) || (data.steps is list && data.steps.size() <= 30)) &&
+        (!('nutrition' in data) || data.nutrition is map) &&
+        data.isFavorite is bool &&
+        (!('timesCooked' in data) || (data.timesCooked is number && data.timesCooked >= 0 && data.timesCooked <= 10000));
+    }
+
+    // Validation Blueprint: MealPlanSlot
+    function isValidMealPlanSlot(data, userId) {
+      return data.keys().hasAll(['ownerId', 'day', 'mealType', 'recipeId', 'recipeTitle', 'servings', 'cooked']) &&
+        data.keys().hasOnly([
+          'ownerId', 'day', 'mealType', 'recipeId', 'recipeTitle',
+          'servings', 'cooked', 'recipeData', 'feedbackRating',
+          'feedbackComment', 'updatedAt'
+        ]) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.day in ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] &&
+        data.mealType in ['Breakfast', 'Lunch', 'Dinner', 'Snack'] &&
+        isBoundedString(data.recipeId, 128) &&
+        isBoundedString(data.recipeTitle, 140) &&
+        data.servings is number && data.servings >= 1 && data.servings <= 30 &&
+        data.cooked is bool &&
+        (!('recipeData' in data) || data.recipeData is map) &&
+        (!('feedbackRating' in data) || (data.feedbackRating is number && data.feedbackRating >= 1 && data.feedbackRating <= 5)) &&
+        isOptionalBoundedString(data, 'feedbackComment', 400);
+    }
+
+    // Validation Blueprint: ShoppingItem
+    function isValidShoppingItem(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'category', 'quantity', 'checked', 'source']) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'category', 'quantity', 'unit',
+          'checked', 'source', 'note', 'createdAt'
+        ]) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isBoundedString(data.name, 140) && data.name.size() >= 1 &&
+        data.category in ['Fruit and vegetables', 'Meat and fish', 'Dairy', 'Bakery', 'Dry goods', 'Frozen', 'Other'] &&
+        isBoundedString(data.quantity, 60) &&
+        isOptionalBoundedString(data, 'unit', 40) &&
+        data.checked is bool &&
+        data.source in ['plan', 'manual'] &&
+        isOptionalBoundedString(data, 'note', 200);
+    }
+
+    // Validation Blueprint: ChatMessage
+    function isValidChatMessage(data, userId) {
+      return data.keys().hasAll(['ownerId', 'role', 'text']) &&
+        data.keys().hasOnly(['ownerId', 'role', 'text', 'memoryUpdates', 'createdAt']) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.role in ['user', 'assistant'] &&
+        isBoundedString(data.text, 6000) &&
+        isBoundedStringList(data, 'memoryUpdates', 20);
+    }
+
+    // Validation Blueprint: FeedbackEntry
+    function isValidFeedbackEntry(data, userId) {
+      return data.keys().hasAll(['ownerId', 'recipeTitle', 'rating']) &&
+        data.keys().hasOnly(['ownerId', 'recipeId', 'recipeTitle', 'rating', 'comment', 'learnedNotes', 'createdAt']) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isOptionalBoundedString(data, 'recipeId', 128) &&
+        isBoundedString(data.recipeTitle, 140) &&
+        data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+        isOptionalBoundedString(data, 'comment', 500) &&
+        isBoundedStringList(data, 'learnedNotes', 15);
+    }
+
+    // User root document (contains PII email - strictly owner only)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming(), userId);
+      allow update: if isVerified() && isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'displayName', 'householdSize', 'skillLevel', 'typicalCookTime',
+          'spiceTolerance', 'budgetPreference', 'goals', 'onboardingCompleted',
+          'dietary', 'allergies', 'dislikes', 'favoriteCuisines', 'favoriteIngredients',
+          'equipment', 'memoryNotes', 'householdMembers', 'xp', 'dailyStreak',
+          'weeklyStreak', 'lastCookedDate', 'cookedCount', 'wasteSavedCount',
+          'pantryOnlyCount', 'cuisinesTried', 'unlockedAchievements', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Subcollection: inventory
+      match /inventory/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(itemId) && isValidKitchenItem(incoming(), userId);
+        allow update: if isVerified() && isOwner(userId) && isValidId(itemId) && isValidKitchenItem(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'category', 'area', 'quantity', 'unit', 'confidence',
+            'uncertain', 'expiryDate', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      // Subcollection: recipes
+      match /recipes/{recipeId} {
+        allow get: if isOwner(userId) && isValidId(recipeId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(recipeId) && isValidRecipe(incoming(), userId);
+        allow update: if isVerified() && isOwner(userId) && isValidId(recipeId) && isValidRecipe(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'cuisine', 'prepTime', 'cookTime', 'totalTime',
+            'difficulty', 'servings', 'imageUrl', 'dietaryLabels', 'equipment',
+            'ingredients', 'steps', 'nutrition', 'isFavorite', 'timesCooked'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(recipeId);
+      }
+
+      // Subcollection: mealPlan
+      match /mealPlan/{slotId} {
+        allow get: if isOwner(userId) && isValidId(slotId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(slotId) && isValidMealPlanSlot(incoming(), userId);
+        allow update: if isVerified() && isOwner(userId) && isValidId(slotId) && isValidMealPlanSlot(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'day', 'mealType', 'recipeId', 'recipeTitle', 'servings',
+            'cooked', 'recipeData', 'feedbackRating', 'feedbackComment', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(slotId);
+      }
+
+      // Subcollection: shopping
+      match /shopping/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(itemId) && isValidShoppingItem(incoming(), userId);
+        allow update: if isVerified() && isOwner(userId) && isValidId(itemId) && isValidShoppingItem(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'category', 'quantity', 'unit', 'checked', 'note'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      // Subcollection: messages
+      match /messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(messageId) && isValidChatMessage(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+
+      // Subcollection: feedback
+      match /feedback/{feedbackId} {
+        allow get: if isOwner(userId) && isValidId(feedbackId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(feedbackId) && isValidFeedbackEntry(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(feedbackId);
+      }
+    }
+  }
+}
