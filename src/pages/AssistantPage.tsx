@@ -14,6 +14,9 @@ const DEFAULT_SUGGESTIONS = [
 export function AssistantPage() {
   const {
     state,
+    activeMember,
+    effectiveProfile,
+    activeMealPlan,
     appendChatMessage,
     clearChatHistory,
     addMemoryNotes,
@@ -48,8 +51,8 @@ export function AssistantPage() {
       const res = await apiAssistantChat({
         messages: history,
         inventory: state.inventory,
-        profile: state.profile,
-        mealPlan: state.mealPlan,
+        profile: effectiveProfile,
+        mealPlan: activeMealPlan,
         feedback: state.feedback,
       });
 
@@ -105,7 +108,7 @@ export function AssistantPage() {
           <div>
             <h1 className="font-display text-2xl font-semibold text-[#1d1a39]">Kitchen Assistant</h1>
             <p className="text-xs text-[#56526d]">
-              Knows your {state.inventory.length} kitchen items, {state.mealPlan.length} planned meals, and family memory.
+              Advising {activeMember ? `${activeMember.name}'s profile` : 'Shared Family'} · knows {state.inventory.length} kitchen items, {activeMealPlan.length} planned meals, and family memory.
             </p>
           </div>
           <button
@@ -193,11 +196,25 @@ export function AssistantPage() {
         </div>
 
         <div className="space-y-2 text-xs text-[#56526d] border-b border-[#e5ede0] pb-4">
+          <p><strong className="text-[#1d1a39]">Active profile:</strong> {activeMember ? `${activeMember.name} (${activeMember.role})` : 'Shared Family'}</p>
+          {effectiveProfile.nutritionGoals && (
+            <p>
+              <strong className="text-[#1d1a39]">Goal:</strong>{' '}
+              {[
+                effectiveProfile.nutritionGoals.archetypeLabel,
+                effectiveProfile.nutritionGoals.dailyProteinGrams ? `${effectiveProfile.nutritionGoals.dailyProteinGrams}g protein` : null,
+                effectiveProfile.nutritionGoals.dailyFiberGrams ? `${effectiveProfile.nutritionGoals.dailyFiberGrams}g fibre` : null,
+                effectiveProfile.nutritionGoals.dailyCalories ? `${effectiveProfile.nutritionGoals.dailyCalories} kcal` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ') || 'No targets set'}
+            </p>
+          )}
           <p><strong className="text-[#1d1a39]">Household:</strong> {state.profile.householdSize} people · {state.profile.skillLevel}</p>
-          <p><strong className="text-[#1d1a39]">Allergies:</strong> {state.profile.allergies.join(', ') || 'None'}</p>
-          <p><strong className="text-[#1d1a39]">Dietary:</strong> {state.profile.dietary.join(', ') || 'Balanced'}</p>
-          <p><strong className="text-[#1d1a39]">Dislikes:</strong> {state.profile.dislikes.join(', ') || 'None'}</p>
-          <p><strong className="text-[#1d1a39]">Cuisines:</strong> {state.profile.favoriteCuisines.join(', ') || 'Any'}</p>
+          <p><strong className="text-[#1d1a39]">Allergies:</strong> {effectiveProfile.allergies.join(', ') || 'None'}</p>
+          <p><strong className="text-[#1d1a39]">Dietary:</strong> {effectiveProfile.dietary.join(', ') || 'Balanced'}</p>
+          <p><strong className="text-[#1d1a39]">Dislikes:</strong> {effectiveProfile.dislikes.join(', ') || 'None'}</p>
+          <p><strong className="text-[#1d1a39]">Cuisines:</strong> {effectiveProfile.favoriteCuisines.join(', ') || 'Any'}</p>
         </div>
 
         <div className="space-y-2">

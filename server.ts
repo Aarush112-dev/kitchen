@@ -69,6 +69,18 @@ function ensureApiKey(res: Response): boolean {
   return true;
 }
 
+async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 const VALID_CATEGORIES = [
   'Vegetables',
   'Fruit',
@@ -121,6 +133,31 @@ const scanResponseSchema = z.object({
   notes: z.array(z.string().max(240)).default([]),
 });
 
+const memberRecipeTweakSchema = z.object({
+  memberId: z.string().min(1).max(80),
+  memberName: z.string().min(1).max(80),
+  tweak: z.string().min(1).max(280),
+  extraIngredients: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(100),
+        quantity: z.string().max(40),
+        unit: z.string().max(40),
+      })
+    )
+    .max(6)
+    .optional(),
+  nutritionDelta: z
+    .object({
+      calories: z.number().optional(),
+      protein: z.number().optional(),
+      carbs: z.number().optional(),
+      fat: z.number().optional(),
+      fiber: z.number().optional(),
+    })
+    .optional(),
+});
+
 const recipeItemSchema = z.object({
   title: z.string().min(1).max(140),
   description: z.string().min(1).max(500),
@@ -149,10 +186,88 @@ const recipeItemSchema = z.object({
       protein: z.number().default(0),
       carbs: z.number().default(0),
       fat: z.number().default(0),
+      fiber: z.number().optional(),
     })
     .optional(),
   usageNote: z.string().max(240).optional(),
+  memberTweaks: z.array(memberRecipeTweakSchema).max(12).optional(),
 });
+
+interface MemberPromptInput {
+  id: string;
+  name: string;
+  role?: string;
+  dietary?: string[];
+  allergies?: string[];
+  dislikes?: string[];
+  nutritionGoals?: {
+    focus?: string;
+    archetypeLabel?: string;
+    dailyProteinGrams?: number;
+    dailyFiberGrams?: number;
+    dailyCalories?: number;
+  };
+}
+
+function formatHouseholdMembers(members: MemberPromptInput[] | undefined): string {
+  if (!members || members.length === 0) return 'None listed';
+  return members
+    .map((m) => {
+      const goal = m.nutritionGoals
+        ? [
+            m.nutritionGoals.archetypeLabel || m.nutritionGoals.focus,
+            m.nutritionGoals.dailyProteinGrams ? `${m.nutritionGoals.dailyProteinGrams}g P/day` : null,
+            m.nutritionGoals.dailyFiberGrams ? `${m.nutritionGoals.dailyFiberGrams}g Fib/day` : null,
+            m.nutritionGoals.dailyCalories ? `${m.nutritionGoals.dailyCalories} kcal/day` : null,
+          ]
+            .filter(Boolean)
+            .join(', ')
+        : 'Shared Family defaults';
+      const prefs = [
+        m.dietary?.length ? `Diet: ${m.dietary.join('/')}` : null,
+        m.allergies?.length ? `ALLERGY: ${m.allergies.join('/')}` : null,
+        m.dislikes?.length ? `Dislikes: ${m.dislikes.join('/')}` : null,
+      ]
+        .filter(Boolean)
+        .join('; ');
+      return `- id="${m.id}", name="${m.name}" (${m.role || 'Adult'}) | Goal: ${goal}${prefs ? ` | ${prefs}` : ''}`;
+    })
+    .join('\n');
+}
+
+function formatNutritionGoals(
+  profile: { nutritionGoals?: { focus?: string; archetypeLabel?: string; dailyProteinGrams?: number; dailyFiberGrams?: number; dailyCalories?: number } } | undefined,
+  mealTypesPerDay = 1
+): string {
+  const g = profile?.nutritionGoals;
+  if (!g) return 'Balanced everyday nutrition';
+  const focusMap: Record<string, string> = {
+    balanced: 'Balanced everyday meals',
+    'high-protein': 'High-protein meals (prioritize lean meat, fish, eggs, tofu, beans, Greek yogurt, cottage cheese)',
+    'high-fiber': 'High-fibre meals (prioritize legumes, chickpeas, lentils, leafy greens, broccoli, whole grains, oats, seeds, berries)',
+    'protein-and-fiber': 'High-protein AND high-fibre meals (combine lean proteins with beans, lentils, greens, broccoli, and whole grains)',
+    'lower-carb': 'Lower-carb meals (prioritize protein, non-starchy greens, and healthy fats)',
+  };
+  const lines: string[] = [];
+  if (g.archetypeLabel) lines.push(`Goal Profile: ${g.archetypeLabel}`);
+  if (g.focus && focusMap[g.focus]) lines.push(`Focus: ${focusMap[g.focus]}`);
+  if (g.dailyProteinGrams && g.dailyProteinGrams > 0) {
+    const perMeal = mealTypesPerDay === 1
+      ? `aim for ~${Math.round(g.dailyProteinGrams * 0.4)}–${Math.round(g.dailyProteinGrams * 0.5)}g protein per serving for a main meal`
+      : `distribute ~${Math.round(g.dailyProteinGrams)}g protein/day across the ${mealTypesPerDay} planned meals`;
+    lines.push(`Daily Protein Goal: ${Math.round(g.dailyProteinGrams)}g/person (${perMeal})`);
+  }
+  if (g.dailyFiberGrams && g.dailyFiberGrams > 0) {
+    const perMeal = mealTypesPerDay === 1
+      ? `aim for ~${Math.round(g.dailyFiberGrams * 0.35)}–${Math.round(g.dailyFiberGrams * 0.5)}g fibre per serving for a main meal`
+      : `distribute ~${Math.round(g.dailyFiberGrams)}g fibre/day across the ${mealTypesPerDay} planned meals`;
+    lines.push(`Daily Fibre Goal: ${Math.round(g.dailyFiberGrams)}g/person (${perMeal})`);
+  }
+  if (g.dailyCalories && g.dailyCalories > 0) {
+    lines.push(`Daily Calorie Goal: ~${Math.round(g.dailyCalories)} kcal/person`);
+  }
+  return lines.length ? lines.join('; ') : 'Balanced everyday nutrition';
+}
 
 const recipesResponseSchema = z.object({
   recipes: z.array(recipeItemSchema).min(1),
@@ -180,6 +295,7 @@ const shoppingResponseSchema = z.object({
       quantity: z.string().max(60),
       unit: z.string().max(40).default(''),
       note: z.string().max(200).default(''),
+      estimatedCost: z.number().min(0).max(5000).optional(),
     })
   ),
   notes: z.array(z.string().max(240)).default([]),
@@ -350,6 +466,7 @@ Dislikes (Avoid): ${(payload.profile?.dislikes || []).join(', ') || 'None'}
 Favorite Cuisines: ${(payload.profile?.favoriteCuisines || []).join(', ') || 'Any'}
 Available Equipment: ${(payload.profile?.equipment || []).join(', ') || 'Standard kitchen'}
 Skill Level: ${payload.profile?.skillLevel || 'Intermediate'}
+Nutrition Goals: ${formatNutritionGoals(payload.profile, 1)}
 Persistent Assistant Memory: ${(payload.profile?.memoryNotes || []).join('; ') || 'None'}
 Recent Meal Feedback: ${feedbackList || 'None yet'}
 Requested Filters: ${payload.filters.join(', ') || 'None'}
@@ -359,7 +476,7 @@ Difficulty Override: ${payload.difficulty || 'Any'}
 Surprise Me Mode: ${payload.surpriseMe ? 'YES - pick something delightfully varied and creative using what they have!' : 'No'}
 Do NOT repeat these existing recipe titles: ${payload.existingTitles.join(', ') || 'None'}
 
-Prioritize recipes that use ingredients ALREADY in the inventory and especially ingredients expiring soon. Do NOT claim the user has an ingredient if it is not in Available Kitchen Inventory; label every ingredient accurately as "available", "partial", or "missing". Include realistic step-by-step instructions and reasonable nutritional estimates per serving.`;
+Prioritize recipes that use ingredients ALREADY in the inventory and especially ingredients expiring soon, AND actively tailor ingredients to hit the Nutrition Goals (protein, fibre, calories). Do NOT claim the user has an ingredient if it is not in Available Kitchen Inventory; label every ingredient accurately as "available", "partial", or "missing". Include realistic step-by-step instructions and reasonable nutritional estimates per serving including fiber in grams.`;
 
     const interaction = await ai.interactions.create({
       model: MODEL,
@@ -409,8 +526,9 @@ Prioritize recipes that use ingredients ALREADY in the inventory and especially 
                       protein: { type: 'number' },
                       carbs: { type: 'number' },
                       fat: { type: 'number' },
+                      fiber: { type: 'number' },
                     },
-                    required: ['calories', 'protein', 'carbs', 'fat'],
+                    required: ['calories', 'protein', 'carbs', 'fat', 'fiber'],
                   },
                   usageNote: { type: 'string' },
                 },
@@ -456,7 +574,7 @@ app.post('/api/ai/adapt-recipe', async (req: Request, res: Response) => {
     });
     const { recipe, instruction, inventory, profile } = bodySchema.parse(req.body);
 
-    const invNames = inventory.map((i: { name?: string }) => i.name).join(', ');
+    const invNames = inventory.map((i: { name?: string }) => i.name).filter(Boolean).slice(0, 60).join(', ');
     const prompt = `Adapt the following recipe according to this request: "${instruction}"
 
 Original Recipe:
@@ -473,85 +591,51 @@ ${JSON.stringify({
 })}
 
 Household Allergies (STRICTLY AVOID): ${(profile?.allergies || []).join(', ') || 'None'}
+Nutrition Goals: ${formatNutritionGoals(profile, 1)}
 Available Kitchen Inventory: ${invNames || 'None'}
 
-Preserve the heart and balance of the original dish while making practical substitutions and updating timing, equipment, dietary labels, and nutrition estimates accurately.`;
+Preserve the heart and balance of the original dish while making practical substitutions and updating timing, equipment, dietary labels, ingredient statuses ("available", "partial", or "missing"), and nutrition estimates (including fiber in grams) accurately.
+Return ONLY valid JSON matching this exact structure:
+{
+  "recipes": [
+    {
+      "title": "Adapted Recipe Name",
+      "description": "Short 1-2 sentence description",
+      "cuisine": "Italian",
+      "prepTime": 10,
+      "cookTime": 15,
+      "totalTime": 25,
+      "difficulty": "Easy",
+      "servings": 4,
+      "dietaryLabels": ["Dairy-Free"],
+      "equipment": ["Large pot", "Skillet"],
+      "ingredients": [
+        { "name": "Pasta", "quantity": "400", "unit": "g", "status": "available" }
+      ],
+      "steps": ["Step 1...", "Step 2..."],
+      "nutrition": { "calories": 450, "protein": 22, "carbs": 58, "fat": 14, "fiber": 8 },
+      "usageNote": "Brief note explaining the key adaptation"
+    }
+  ]
+}
+Keep steps clear and concise.`;
 
-    const interaction = await ai.interactions.create({
-      model: MODEL,
-      input: prompt,
-      store: false,
-      system_instruction:
-        'You are an experienced culinary editor adapting family recipes smoothly. Respect allergies and keep instructions clear and realistic. Return strictly valid JSON matching the schema.',
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            recipes: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  title: { type: 'string' },
-                  description: { type: 'string' },
-                  cuisine: { type: 'string' },
-                  prepTime: { type: 'number' },
-                  cookTime: { type: 'number' },
-                  totalTime: { type: 'number' },
-                  difficulty: { type: 'string', enum: ['Easy', 'Medium', 'Hard'] },
-                  servings: { type: 'number' },
-                  dietaryLabels: { type: 'array', items: { type: 'string' } },
-                  equipment: { type: 'array', items: { type: 'string' } },
-                  ingredients: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        name: { type: 'string' },
-                        quantity: { type: 'string' },
-                        unit: { type: 'string' },
-                        status: { type: 'string', enum: ['available', 'partial', 'missing'] },
-                      },
-                      required: ['name', 'quantity', 'unit'],
-                    },
-                  },
-                  steps: { type: 'array', items: { type: 'string' } },
-                  nutrition: {
-                    type: 'object',
-                    properties: {
-                      calories: { type: 'number' },
-                      protein: { type: 'number' },
-                      carbs: { type: 'number' },
-                      fat: { type: 'number' },
-                    },
-                    required: ['calories', 'protein', 'carbs', 'fat'],
-                  },
-                  usageNote: { type: 'string' },
-                },
-                required: [
-                  'title',
-                  'description',
-                  'cuisine',
-                  'prepTime',
-                  'cookTime',
-                  'totalTime',
-                  'difficulty',
-                  'servings',
-                  'dietaryLabels',
-                  'equipment',
-                  'ingredients',
-                  'steps',
-                  'nutrition',
-                ],
-              },
-            },
-          },
-          required: ['recipes'],
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: FAST_MODEL,
+        input: prompt,
+        store: false,
+        generation_config: { thinking_level: 'minimal' },
+        system_instruction:
+          'You are an experienced culinary editor adapting family recipes smoothly. Strictly honor allergies and dietary requests. Return strictly valid JSON with no markdown.',
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
         },
-      },
-    });
+      }),
+      25000,
+      'Recipe adaptation timed out. Please try again.'
+    );
 
     const validated = parseJsonSafely(interaction.output_text, recipesResponseSchema, 'recipe adaptation');
     res.json({ recipe: validated.recipes[0] });
@@ -570,121 +654,355 @@ app.post('/api/ai/generate-week-plan', async (req: Request, res: Response) => {
       mealTypes: z.array(z.enum(['Breakfast', 'Lunch', 'Dinner', 'Snack'])).default(['Dinner']),
       targetDay: z.enum(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']).optional(),
       customNote: z.string().max(300).optional(),
+      balanceForFamily: z.boolean().optional(),
+      prioritizeInventory: z.boolean().default(true),
+      mustUseItems: z.array(z.string().max(100)).max(15).default([]),
     });
-    const { inventory, profile, mealTypes, targetDay, customNote } = bodySchema.parse(req.body);
+    const {
+      inventory,
+      profile,
+      mealTypes,
+      targetDay,
+      customNote,
+      balanceForFamily,
+      prioritizeInventory,
+      mustUseItems,
+    } = bodySchema.parse(req.body);
 
-    const invList = inventory
-      .map((i: { name?: string; quantity?: string; unit?: string; expiryDate?: string }) =>
-        `${i.name} (${i.quantity || ''} ${i.unit || ''}${i.expiryDate ? `, exp ${i.expiryDate}` : ''})`
-      )
-      .join('; ');
+    const todayMs = new Date().setHours(0, 0, 0, 0);
+    const getDaysLeft = (expiryDate?: string): number | null => {
+      if (!expiryDate) return null;
+      const d = new Date(expiryDate);
+      if (Number.isNaN(d.getTime())) return null;
+      return Math.round((d.setHours(0, 0, 0, 0) - todayMs) / (1000 * 60 * 60 * 24));
+    };
+
+    type InvEntry = {
+      name?: string;
+      quantity?: string;
+      unit?: string;
+      area?: string;
+      expiryDate?: string;
+      daysLeft: number | null;
+    };
+
+    const enrichedInv: InvEntry[] = (inventory as Array<{ name?: string; quantity?: string; unit?: string; area?: string; expiryDate?: string }>)
+      .filter((i) => i && i.name)
+      .slice(0, 80)
+      .map((i) => ({ ...i, daysLeft: getDaysLeft(i.expiryDate) }))
+      .sort((a, b) => {
+        if (a.daysLeft !== null && b.daysLeft !== null) return a.daysLeft - b.daysLeft;
+        if (a.daysLeft !== null) return -1;
+        if (b.daysLeft !== null) return 1;
+        return 0;
+      });
+
+    const formatInv = (arr: InvEntry[]) =>
+      arr
+        .map((i) => `${i.name} (${i.quantity || ''} ${i.unit || ''}${i.daysLeft !== null ? `, ${i.daysLeft <= 0 ? 'EXPIRES TODAY' : `${i.daysLeft}d left`}` : ''})`.trim())
+        .join('; ');
+
+    const mustUseLower = new Set(mustUseItems.map((m) => m.toLowerCase()));
+    const mustUseEntries = enrichedInv.filter((i) => i.name && mustUseLower.has(i.name.toLowerCase()));
+    const urgentEntries = enrichedInv.filter((i) => i.daysLeft !== null && i.daysLeft <= 3 && !mustUseEntries.includes(i));
+    const useSoonEntries = enrichedInv.filter((i) => i.daysLeft !== null && i.daysLeft > 3 && i.daysLeft <= 7 && !mustUseEntries.includes(i));
+    const fridgeEntries = enrichedInv.filter(
+      (i) => (i.area === 'Fridge' || i.area === 'Freezer') && !mustUseEntries.includes(i) && !urgentEntries.includes(i) && !useSoonEntries.includes(i)
+    );
+    const pantryEntries = enrichedInv.filter(
+      (i) => !mustUseEntries.includes(i) && !urgentEntries.includes(i) && !useSoonEntries.includes(i) && !fridgeEntries.includes(i)
+    );
+
+    const inventorySection = [
+      mustUseItems.length ? `MUST-USE FIRST (user explicitly selected these): ${mustUseItems.join(', ')}` : null,
+      urgentEntries.length ? `URGENT FRIDGE/EXPIRING <=3 DAYS (schedule Mon–Wed): ${formatInv(urgentEntries)}` : null,
+      useSoonEntries.length ? `USE SOON 4–7 DAYS (schedule Wed–Fri): ${formatInv(useSoonEntries)}` : null,
+      fridgeEntries.length ? `OTHER FRIDGE & FREEZER ON HAND: ${formatInv(fridgeEntries)}` : null,
+      pantryEntries.length ? `PANTRY & CUPBOARD STAPLES ON HAND: ${formatInv(pantryEntries)}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const pantryPriorityRules = prioritizeInventory
+      ? `\n\nPANTRY & FRIDGE FIRST (HIGHEST PRIORITY):
+1. Build at least 75% of every recipe's ingredients directly from the inventory lists above so the household uses what it already bought and minimizes grocery spend.
+2. Put MUST-USE and URGENT expiring items into Monday–Wednesday meals first, and USE SOON items into Wednesday–Friday meals.
+3. Combine leftover fridge/pantry ingredients creatively across multiple days (e.g., spinach, peppers, broccoli, tofu, rice, chickpeas) instead of inventing lots of new store-bought ingredients.
+4. Set each ingredient's "status" honestly to "available", "partial", or "missing" against the inventory above.
+5. In "usageNote", explicitly name the key fridge/pantry items that meal uses up.`
+      : '';
 
     const scopeDesc = targetDay
       ? `Generate ONLY ${mealTypes.join(', ')} for ${targetDay}.`
-      : `Generate a smart weekly plan across Monday through Sunday including: ${mealTypes.join(', ')}.`;
+      : `Generate a smart weekly plan covering ALL 7 days (Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday) for: ${mealTypes.join(', ')}. Include one entry per day per meal type.`;
+
+    const membersList: MemberPromptInput[] = Array.isArray(profile?.householdMembers)
+      ? profile.householdMembers
+      : [];
+    const shouldBalance = Boolean(balanceForFamily && membersList.length > 0);
+    const familyBalanceInstructions = shouldBalance
+      ? `\n\nSHARED FAMILY BALANCING (IMPORTANT):
+Design each recipe as ONE core dish everyone can eat together (strictly avoiding everyone's allergies), AND include "memberTweaks" containing ONE concise, practical serving-time tweak for EVERY household member below (using their exact id and name). Tweaks should add/adjust small things at plating (extra protein, chickpeas/veg for fibre, mild seasoning before adding spice, keeping disliked ingredients on the side, smaller child portions) so each member's individual goals and preferences are balanced without cooking separate meals.
+Household Members:
+${formatHouseholdMembers(membersList)}`
+      : '';
+
+    const memberTweaksExample = shouldBalance
+      ? `,
+        "memberTweaks": [
+          {
+            "memberId": "${membersList[0]?.id || 'mem-1'}",
+            "memberName": "${membersList[0]?.name || 'Member'}",
+            "tweak": "Concise 1-sentence plating adjustment using fridge/pantry items",
+            "extraIngredients": [{ "name": "Egg", "quantity": "2", "unit": "pieces" }],
+            "nutritionDelta": { "calories": 140, "protein": 12, "carbs": 1, "fat": 9, "fiber": 0 }
+          }
+        ]`
+      : '';
 
     const prompt = `${scopeDesc}
-Available Inventory: ${invList || 'Standard pantry'}
+${inventorySection || 'Available Inventory: Standard pantry'}
 Household Size: ${profile?.householdSize || 4}
 Dietary Preferences: ${(profile?.dietary || []).join(', ') || 'Balanced'}
 ALLERGIES (STRICTLY AVOID): ${(profile?.allergies || []).join(', ') || 'None'}
 Dislikes: ${(profile?.dislikes || []).join(', ') || 'None'}
 Favorite Cuisines: ${(profile?.favoriteCuisines || []).join(', ') || 'Varied'}
 Typical Weeknight Time: ${profile?.typicalCookTime || 30} minutes
+Nutrition Goals (SPECIALIZE EVERY MEAL TO SUPPORT THESE): ${formatNutritionGoals(profile, mealTypes.length)}
 Memory Notes: ${(profile?.memoryNotes || []).join('; ') || 'None'}
-Extra Request: ${customNote || 'Minimize food waste by reusing fresh ingredients across multiple meals.'}
+Extra Request: ${customNote || 'Minimize food waste and grocery spend by using fridge and pantry items first.'}${pantryPriorityRules}${familyBalanceInstructions}
 
-Important: Intentionally share perishable ingredients (like spinach, peppers, broccoli, herbs, feta, tofu, rice) across multiple meals so the family buys less and wastes nothing. Include concise waste-saving tips in wasteSavingTips. Provide full practical recipes for each planned slot.`;
+Include concise notes in wasteSavingTips explaining which expiring fridge/pantry items were prioritized first. Provide practical, concise recipes for each planned slot including realistic fiber grams.
+Return ONLY valid JSON matching this exact structure:
+{
+  "summary": "Short 1-2 sentence overview highlighting how the plan uses up fridge/pantry items and meets goals",
+  "wasteSavingTips": ["Tip 1", "Tip 2"],
+  "meals": [
+    {
+      "day": "${targetDay || 'Monday'}",
+      "mealType": "${mealTypes[0] || 'Dinner'}",
+      "recipe": {
+        "title": "Recipe Title",
+        "description": "Short description",
+        "cuisine": "Italian",
+        "prepTime": 10,
+        "cookTime": 20,
+        "totalTime": 30,
+        "difficulty": "Easy",
+        "servings": ${profile?.householdSize || 4},
+        "dietaryLabels": [],
+        "equipment": ["Skillet"],
+        "ingredients": [{ "name": "Ingredient", "quantity": "200", "unit": "g", "status": "available" }],
+        "steps": ["Step 1...", "Step 2..."],
+        "nutrition": { "calories": 480, "protein": 32, "carbs": 48, "fat": 15, "fiber": 10 },
+        "usageNote": "Uses expiring salmon & baby spinach from fridge"${memberTweaksExample}
+      }
+    }
+  ]
+}
+Valid days: Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday.
+Valid mealTypes: Breakfast, Lunch, Dinner, Snack. Valid difficulty: Easy, Medium, Hard.`;
 
-    const interaction = await ai.interactions.create({
-      model: MODEL,
-      input: prompt,
-      store: false,
-      generation_config: { thinking_level: 'low' },
-      system_instruction:
-        'You are Pantrywise, a master weekly meal planner focused on reusing ingredients across days to eliminate waste and keep weeknights effortless. Respect all allergies strictly. Return strictly valid JSON.',
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            summary: { type: 'string' },
-            wasteSavingTips: { type: 'array', items: { type: 'string' } },
-            meals: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  day: { type: 'string', enum: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] },
-                  mealType: { type: 'string', enum: ['Breakfast', 'Lunch', 'Dinner', 'Snack'] },
-                  recipe: {
-                    type: 'object',
-                    properties: {
-                      title: { type: 'string' },
-                      description: { type: 'string' },
-                      cuisine: { type: 'string' },
-                      prepTime: { type: 'number' },
-                      cookTime: { type: 'number' },
-                      totalTime: { type: 'number' },
-                      difficulty: { type: 'string', enum: ['Easy', 'Medium', 'Hard'] },
-                      servings: { type: 'number' },
-                      dietaryLabels: { type: 'array', items: { type: 'string' } },
-                      equipment: { type: 'array', items: { type: 'string' } },
-                      ingredients: {
-                        type: 'array',
-                        items: {
-                          type: 'object',
-                          properties: {
-                            name: { type: 'string' },
-                            quantity: { type: 'string' },
-                            unit: { type: 'string' },
-                          },
-                          required: ['name', 'quantity', 'unit'],
-                        },
-                      },
-                      steps: { type: 'array', items: { type: 'string' } },
-                      nutrition: {
-                        type: 'object',
-                        properties: {
-                          calories: { type: 'number' },
-                          protein: { type: 'number' },
-                          carbs: { type: 'number' },
-                          fat: { type: 'number' },
-                        },
-                        required: ['calories', 'protein', 'carbs', 'fat'],
-                      },
-                      usageNote: { type: 'string' },
-                    },
-                    required: [
-                      'title',
-                      'description',
-                      'cuisine',
-                      'prepTime',
-                      'cookTime',
-                      'totalTime',
-                      'difficulty',
-                      'servings',
-                      'dietaryLabels',
-                      'equipment',
-                      'ingredients',
-                      'steps',
-                    ],
-                  },
-                },
-                required: ['day', 'mealType', 'recipe'],
-              },
-            },
-          },
-          required: ['summary', 'wasteSavingTips', 'meals'],
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: FAST_MODEL,
+        input: prompt,
+        store: false,
+        generation_config: { thinking_level: 'minimal' },
+        system_instruction:
+          'You are Pantrywise, a master pantry-first meal planner. Always prioritize using existing fridge, freezer, and pantry items—especially items expiring soon—before suggesting new ingredients to buy. Respect all allergies strictly. Return strictly valid JSON with no markdown.',
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
         },
-      },
-    });
+      }),
+      50000,
+      'Meal plan generation timed out. Please try again.'
+    );
 
     const validated = parseJsonSafely(interaction.output_text, weekPlanResponseSchema, 'weekly meal plan');
     res.json(validated);
   } catch (err) {
     handleApiError(res, err, 'generate-week-plan');
+  }
+});
+
+// 4b. Balance a single shared recipe for all household members
+app.post('/api/ai/balance-family-meal', async (req: Request, res: Response) => {
+  if (!ensureApiKey(res)) return;
+  try {
+    const bodySchema = z.object({
+      recipe: z.any(),
+      members: z.array(z.any()).min(1).max(12),
+      inventory: z.array(z.any()).default([]),
+    });
+    const { recipe, members, inventory } = bodySchema.parse(req.body);
+    const invNames = inventory
+      .map((i: { name?: string }) => i.name)
+      .filter(Boolean)
+      .slice(0, 50)
+      .join(', ');
+
+    const prompt = `Create small, realistic serving-time tweaks for ONE shared family meal so every household member's individual goals, dislikes, and dietary needs are balanced without cooking separate meals.
+
+Recipe: ${JSON.stringify({
+      title: recipe.title,
+      cuisine: recipe.cuisine,
+      ingredients: (recipe.ingredients || []).map((i: { name?: string; quantity?: string; unit?: string }) =>
+        `${i.name} (${i.quantity || ''} ${i.unit || ''})`
+      ),
+      nutrition: recipe.nutrition,
+    })}
+
+Household Members:
+${formatHouseholdMembers(members)}
+
+Available Kitchen Inventory (prefer these for tweaks): ${invNames || 'Standard pantry'}
+
+Rules:
+- Keep each tweak to 1 short practical sentence done at plating/serving (e.g. extra eggs/tofu/protein, extra chickpeas/veg for fibre, sauce on the side, mild before chilli, skipping olives/mushrooms, kid-sized portion).
+- Strictly respect every member's allergies.
+- Include realistic integer nutritionDelta relative to the base serving (use 0 or negative numbers when reducing portions).
+- Only include extraIngredients when adding a specific side/topping item (keep it to 0-2 items).
+- Return one entry per household member using their exact memberId and memberName.
+
+Return ONLY valid JSON:
+{
+  "balanceSummary": "Short 1-sentence summary of how this shared meal balances everyone",
+  "memberTweaks": [
+    {
+      "memberId": "${members[0]?.id || 'mem-1'}",
+      "memberName": "${members[0]?.name || 'Member'}",
+      "tweak": "Practical 1-sentence adjustment",
+      "extraIngredients": [{ "name": "Free-Range Eggs", "quantity": "2", "unit": "pieces" }],
+      "nutritionDelta": { "calories": 150, "protein": 13, "carbs": 1, "fat": 10, "fiber": 0 }
+    }
+  ]
+}`;
+
+    const balanceMealSchema = z.object({
+      balanceSummary: z.string().max(300).default(''),
+      memberTweaks: z.array(memberRecipeTweakSchema).min(1).max(12),
+    });
+
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: FAST_MODEL,
+        input: prompt,
+        store: false,
+        generation_config: { thinking_level: 'minimal' },
+        system_instruction:
+          'You are Pantrywise, a practical family dietitian and home cook who balances shared meals with tiny serving-time tweaks. Strictly honor allergies. Return strictly valid JSON with no markdown.',
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+        },
+      }),
+      25000,
+      'Family balancing timed out. Please try again.'
+    );
+
+    const validated = parseJsonSafely(interaction.output_text, balanceMealSchema, 'balance family meal');
+    res.json(validated);
+  } catch (err) {
+    handleApiError(res, err, 'balance-family-meal');
+  }
+});
+
+// 4c. Balance all meals on the Shared Family plan in one fast batch
+app.post('/api/ai/balance-family-plan', async (req: Request, res: Response) => {
+  if (!ensureApiKey(res)) return;
+  try {
+    const bodySchema = z.object({
+      meals: z
+        .array(
+          z.object({
+            recipeId: z.string().min(1).max(128),
+            title: z.string().min(1).max(160),
+            ingredients: z.array(z.string()).default([]),
+            nutrition: z.any().optional(),
+          })
+        )
+        .min(1)
+        .max(21),
+      members: z.array(z.any()).min(1).max(12),
+      inventory: z.array(z.any()).default([]),
+    });
+    const { meals, members, inventory } = bodySchema.parse(req.body);
+    const invNames = inventory
+      .map((i: { name?: string }) => i.name)
+      .filter(Boolean)
+      .slice(0, 45)
+      .join(', ');
+
+    const prompt = `Balance EVERY meal below for this household using tiny serving-time tweaks (no separate cooking). For each meal, produce one concise tweak for every member using their exact memberId and memberName.
+
+Meals:
+${meals.map((m) => `- recipeId="${m.recipeId}", title="${m.title}", ingredients=[${m.ingredients.slice(0, 12).join(', ')}], base=${JSON.stringify(m.nutrition || {})}`).join('\n')}
+
+Household Members:
+${formatHouseholdMembers(members)}
+
+Available Kitchen Inventory (prefer these for tweaks): ${invNames || 'Standard pantry'}
+
+Rules:
+- Keep each tweak to 1 short crisp sentence (under 140 chars) at plating/serving.
+- Strictly honor allergies and dislikes.
+- Include realistic integer nutritionDelta relative to the base serving.
+- Include 0-2 extraIngredients only when adding an extra item.
+
+Return ONLY valid JSON:
+{
+  "summary": "Short 1-sentence overview of how the shared week balances everyone",
+  "updates": [
+    {
+      "recipeId": "${meals[0]?.recipeId || 'rec-1'}",
+      "memberTweaks": [
+        {
+          "memberId": "${members[0]?.id || 'mem-1'}",
+          "memberName": "${members[0]?.name || 'Member'}",
+          "tweak": "Concise 1-sentence adjustment",
+          "extraIngredients": [{ "name": "Free-Range Eggs", "quantity": "2", "unit": "pieces" }],
+          "nutritionDelta": { "calories": 150, "protein": 13, "carbs": 1, "fat": 10, "fiber": 0 }
+        }
+      ]
+    }
+  ]
+}`;
+
+    const balancePlanSchema = z.object({
+      summary: z.string().max(320).default(''),
+      updates: z
+        .array(
+          z.object({
+            recipeId: z.string().min(1).max(128),
+            memberTweaks: z.array(memberRecipeTweakSchema).min(1).max(12),
+          })
+        )
+        .min(1),
+    });
+
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: FAST_MODEL,
+        input: prompt,
+        store: false,
+        generation_config: { thinking_level: 'minimal' },
+        system_instruction:
+          'You are Pantrywise, a fast family meal-balancing expert. Add concise, realistic per-person serving adjustments so one dinner fits everyone. Return strictly valid JSON with no markdown.',
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+        },
+      }),
+      35000,
+      'Batch family balancing timed out. Please try again.'
+    );
+
+    const validated = parseJsonSafely(interaction.output_text, balancePlanSchema, 'balance family plan');
+    res.json(validated);
+  } catch (err) {
+    handleApiError(res, err, 'balance-family-plan');
   }
 });
 
@@ -695,56 +1013,60 @@ app.post('/api/ai/optimize-shopping', async (req: Request, res: Response) => {
     const bodySchema = z.object({
       inventory: z.array(z.any()).default([]),
       plannedMeals: z.array(z.any()).default([]),
+      currency: z.enum(['GBP', 'USD', 'EUR']).default('GBP'),
+      weeklyBudget: z.number().min(0).max(50000).optional(),
     });
-    const { inventory, plannedMeals } = bodySchema.parse(req.body);
+    const { inventory, plannedMeals, currency, weeklyBudget } = bodySchema.parse(req.body);
+    const symbol = currency === 'USD' ? '$' : currency === 'EUR' ? '€' : '£';
 
-    const prompt = `Build a consolidated, waste-minimizing grocery shopping list for these planned meals, subtracting everything already available in the kitchen inventory.
+    const prompt = `Build a consolidated, waste-minimizing grocery shopping list for these planned meals, subtracting everything already available in the kitchen inventory. Estimate a realistic everyday supermarket price in ${currency} (${symbol}) for each item.
 
 Planned Meals and Ingredients:
 ${JSON.stringify(plannedMeals)}
 
 Current Kitchen Inventory (subtract these when quantities suffice):
 ${JSON.stringify(inventory.map((i: { name: string; quantity: string; unit: string }) => `${i.name}: ${i.quantity} ${i.unit}`))}
+${weeklyBudget ? `Target weekly grocery budget: ${symbol}${weeklyBudget.toFixed(2)}` : ''}
 
 Rules:
 1. Combine duplicate ingredients across multiple meals (sum quantities cleanly).
 2. Subtract ingredients already on hand. If user has plenty on hand, omit from the shopping list.
 3. Group into exact categories: "Fruit and vegetables", "Meat and fish", "Dairy", "Bakery", "Dry goods", "Frozen", "Other".
-4. Include a helpful short note stating which meal(s) need the item.`;
+4. Include a helpful short note stating which meal(s) need the item.
+5. Set estimatedCost to a realistic retail supermarket price (number, 2 decimal places) in ${currency} for the requested quantity.
+6. In notes, include 1 short money-saving tip if helpful.
 
-    const interaction = await ai.interactions.create({
-      model: MODEL,
-      input: prompt,
-      store: false,
-      generation_config: { thinking_level: 'low' },
-      system_instruction:
-        'You are a meticulous grocery shopping optimizer. Consolidate duplicates accurately, subtract available inventory, and categorize items cleanly. Return strictly valid JSON.',
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            items: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  name: { type: 'string' },
-                  category: { type: 'string', enum: [...VALID_SHOPPING_CATEGORIES] },
-                  quantity: { type: 'string' },
-                  unit: { type: 'string' },
-                  note: { type: 'string' },
-                },
-                required: ['name', 'category', 'quantity'],
-              },
-            },
-            notes: { type: 'array', items: { type: 'string' } },
-          },
-          required: ['items', 'notes'],
+Return ONLY valid JSON:
+{
+  "items": [
+    {
+      "name": "Avocado",
+      "category": "Fruit and vegetables",
+      "quantity": "1",
+      "unit": "piece",
+      "note": "For Monday salmon bowls",
+      "estimatedCost": 1.25
+    }
+  ],
+  "notes": ["Short budget/consolidation note"]
+}`;
+
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: FAST_MODEL,
+        input: prompt,
+        store: false,
+        generation_config: { thinking_level: 'minimal' },
+        system_instruction:
+          'You are a meticulous grocery shopping optimizer. Consolidate duplicates accurately, subtract available inventory, estimate realistic everyday supermarket prices, and categorize items cleanly. Return strictly valid JSON with no markdown.',
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
         },
-      },
-    });
+      }),
+      30000,
+      'Shopping list optimization timed out. Please try again.'
+    );
 
     const validated = parseJsonSafely(interaction.output_text, shoppingResponseSchema, 'shopping optimization');
     res.json(validated);
@@ -774,6 +1096,7 @@ app.post('/api/ai/assistant', async (req: Request, res: Response) => {
     const { messages, inventory, profile, mealPlan, feedback } = bodySchema.parse(req.body);
 
     const invText = inventory
+      .slice(0, 60)
       .map((i: { name?: string; quantity?: string; unit?: string; expiryDate?: string }) =>
         `${i.name} (${i.quantity} ${i.unit}${i.expiryDate ? `, exp ${i.expiryDate}` : ''})`
       )
@@ -799,6 +1122,7 @@ app.post('/api/ai/assistant', async (req: Request, res: Response) => {
 - Allergies (NEVER suggest): ${(profile?.allergies || []).join(', ') || 'None'}
 - Dislikes: ${(profile?.dislikes || []).join(', ') || 'None'}
 - Favorite cuisines: ${(profile?.favoriteCuisines || []).join(', ') || 'Any'}
+- Nutrition Goals: ${formatNutritionGoals(profile, 3)}
 - Saved Memory Notes: ${(profile?.memoryNotes || []).join(' | ') || 'None'}
 - Current Kitchen Inventory: ${invText || 'Empty'}
 - Current Meal Plan: ${planText || 'Empty'}
@@ -807,29 +1131,30 @@ app.post('/api/ai/assistant', async (req: Request, res: Response) => {
 Conversation so far:
 ${transcript}
 
-Respond warmly, practically, and concisely as their kitchen-savvy companion. Remember their context naturally without repeating questions they already answered. If the user reveals ANY new lasting preference, dislike, time constraint, allergy, or feedback about a meal, capture it as a crisp short sentence in memoryUpdates so the app can persist it forever. Suggest 2–3 helpful short follow-up prompts in suggestedFollowUps.`;
+Respond warmly, practically, and concisely as their kitchen-savvy companion. Remember their context naturally without repeating questions they already answered. If the user reveals ANY new lasting preference, dislike, time constraint, allergy, or feedback about a meal, capture it as a crisp short sentence in memoryUpdates so the app can persist it forever. Suggest 2–3 helpful short follow-up prompts in suggestedFollowUps.
+Return ONLY valid JSON matching this exact structure:
+{
+  "reply": "Your concise helpful response",
+  "memoryUpdates": [],
+  "suggestedFollowUps": ["Short follow-up 1", "Short follow-up 2"]
+}`;
 
-    const interaction = await ai.interactions.create({
-      model: MODEL,
-      input: prompt,
-      store: false,
-      generation_config: { thinking_level: 'low' },
-      system_instruction:
-        'You are Pantrywise Assistant, a warm, resourceful, practical family kitchen companion. Never sound robotic or generic. Always honor allergies and use actual inventory facts—never invent items not in the inventory list. Return strictly valid JSON matching the schema.',
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            reply: { type: 'string' },
-            memoryUpdates: { type: 'array', items: { type: 'string' } },
-            suggestedFollowUps: { type: 'array', items: { type: 'string' } },
-          },
-          required: ['reply', 'memoryUpdates', 'suggestedFollowUps'],
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: FAST_MODEL,
+        input: prompt,
+        store: false,
+        generation_config: { thinking_level: 'minimal' },
+        system_instruction:
+          'You are Pantrywise Assistant, a warm, resourceful, practical family kitchen companion. Never sound robotic or generic. Always honor allergies and use actual inventory facts—never invent items not in the inventory list. Return strictly valid JSON with no markdown.',
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
         },
-      },
-    });
+      }),
+      25000,
+      'Assistant response timed out. Please try again.'
+    );
 
     const validated = parseJsonSafely(interaction.output_text, assistantResponseSchema, 'kitchen assistant');
     res.json(validated);

@@ -52,10 +52,11 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'displayName', 'householdSize', 'xp']) &&
         data.keys().hasOnly([
           'ownerId', 'email', 'displayName', 'householdSize', 'skillLevel',
-          'typicalCookTime', 'spiceTolerance', 'budgetPreference', 'goals',
-          'onboardingCompleted', 'dietary', 'allergies', 'dislikes',
-          'favoriteCuisines', 'favoriteIngredients', 'equipment', 'memoryNotes',
-          'householdMembers', 'xp', 'dailyStreak', 'weeklyStreak',
+          'typicalCookTime', 'spiceTolerance', 'budgetPreference', 'weeklyBudget',
+          'budgetCurrency', 'goals',
+          'nutritionGoals', 'onboardingCompleted', 'dietary', 'allergies',
+          'dislikes', 'favoriteCuisines', 'favoriteIngredients', 'equipment',
+          'memoryNotes', 'householdMembers', 'xp', 'dailyStreak', 'weeklyStreak',
           'lastCookedDate', 'cookedCount', 'wasteSavedCount', 'pantryOnlyCount',
           'cuisinesTried', 'unlockedAchievements', 'updatedAt'
         ]) &&
@@ -68,7 +69,10 @@ service cloud.firestore {
         (!('typicalCookTime' in data) || (data.typicalCookTime is number && data.typicalCookTime >= 5 && data.typicalCookTime <= 240)) &&
         (!('spiceTolerance' in data) || data.spiceTolerance in ['Mild', 'Medium', 'Spicy']) &&
         (!('budgetPreference' in data) || data.budgetPreference in ['Budget-Friendly', 'Balanced', 'Flexible']) &&
+        (!('weeklyBudget' in data) || (data.weeklyBudget is number && data.weeklyBudget >= 0 && data.weeklyBudget <= 50000)) &&
+        (!('budgetCurrency' in data) || data.budgetCurrency in ['GBP', 'USD', 'EUR']) &&
         isBoundedStringList(data, 'goals', 15) &&
+        (!('nutritionGoals' in data) || data.nutritionGoals is map) &&
         (!('onboardingCompleted' in data) || data.onboardingCompleted is bool) &&
         isBoundedStringList(data, 'dietary', 20) &&
         isBoundedStringList(data, 'allergies', 25) &&
@@ -115,8 +119,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerId', 'title', 'description', 'cuisine', 'prepTime', 'cookTime',
           'totalTime', 'difficulty', 'servings', 'imageUrl', 'dietaryLabels',
-          'equipment', 'ingredients', 'steps', 'nutrition', 'isFavorite',
-          'timesCooked', 'createdAt'
+          'equipment', 'ingredients', 'steps', 'nutrition', 'usageNote',
+          'memberTweaks', 'isFavorite', 'timesCooked', 'createdAt'
         ]) &&
         data.ownerId == userId &&
         data.ownerId == request.auth.uid &&
@@ -134,6 +138,8 @@ service cloud.firestore {
         (!('ingredients' in data) || (data.ingredients is list && data.ingredients.size() <= 50)) &&
         (!('steps' in data) || (data.steps is list && data.steps.size() <= 30)) &&
         (!('nutrition' in data) || data.nutrition is map) &&
+        isOptionalBoundedString(data, 'usageNote', 240) &&
+        (!('memberTweaks' in data) || (data.memberTweaks is list && data.memberTweaks.size() <= 12)) &&
         data.isFavorite is bool &&
         (!('timesCooked' in data) || (data.timesCooked is number && data.timesCooked >= 0 && data.timesCooked <= 10000));
     }
@@ -142,7 +148,7 @@ service cloud.firestore {
     function isValidMealPlanSlot(data, userId) {
       return data.keys().hasAll(['ownerId', 'day', 'mealType', 'recipeId', 'recipeTitle', 'servings', 'cooked']) &&
         data.keys().hasOnly([
-          'ownerId', 'day', 'mealType', 'recipeId', 'recipeTitle',
+          'ownerId', 'day', 'mealType', 'memberId', 'recipeId', 'recipeTitle',
           'servings', 'cooked', 'recipeData', 'feedbackRating',
           'feedbackComment', 'updatedAt'
         ]) &&
@@ -150,6 +156,7 @@ service cloud.firestore {
         data.ownerId == request.auth.uid &&
         data.day in ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] &&
         data.mealType in ['Breakfast', 'Lunch', 'Dinner', 'Snack'] &&
+        isOptionalBoundedString(data, 'memberId', 80) &&
         isBoundedString(data.recipeId, 128) &&
         isBoundedString(data.recipeTitle, 140) &&
         data.servings is number && data.servings >= 1 && data.servings <= 30 &&
@@ -164,7 +171,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'name', 'category', 'quantity', 'checked', 'source']) &&
         data.keys().hasOnly([
           'ownerId', 'name', 'category', 'quantity', 'unit',
-          'checked', 'source', 'note', 'createdAt'
+          'checked', 'source', 'note', 'estimatedCost', 'createdAt'
         ]) &&
         data.ownerId == userId &&
         data.ownerId == request.auth.uid &&
@@ -174,7 +181,8 @@ service cloud.firestore {
         isOptionalBoundedString(data, 'unit', 40) &&
         data.checked is bool &&
         data.source in ['plan', 'manual'] &&
-        isOptionalBoundedString(data, 'note', 200);
+        isOptionalBoundedString(data, 'note', 200) &&
+        (!('estimatedCost' in data) || (data.estimatedCost is number && data.estimatedCost >= 0 && data.estimatedCost <= 5000));
     }
 
     // Validation Blueprint: ChatMessage
@@ -210,7 +218,8 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'email', 'displayName', 'householdSize', 'skillLevel', 'typicalCookTime',
-          'spiceTolerance', 'budgetPreference', 'goals', 'onboardingCompleted',
+          'spiceTolerance', 'budgetPreference', 'weeklyBudget', 'budgetCurrency',
+          'goals', 'nutritionGoals', 'onboardingCompleted',
           'dietary', 'allergies', 'dislikes', 'favoriteCuisines', 'favoriteIngredients',
           'equipment', 'memoryNotes', 'householdMembers', 'xp', 'dailyStreak',
           'weeklyStreak', 'lastCookedDate', 'cookedCount', 'wasteSavedCount',
@@ -242,7 +251,8 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'description', 'cuisine', 'prepTime', 'cookTime', 'totalTime',
             'difficulty', 'servings', 'imageUrl', 'dietaryLabels', 'equipment',
-            'ingredients', 'steps', 'nutrition', 'isFavorite', 'timesCooked'
+            'ingredients', 'steps', 'nutrition', 'usageNote', 'memberTweaks',
+            'isFavorite', 'timesCooked'
           ]);
         allow delete: if isOwner(userId) && isValidId(recipeId);
       }
@@ -255,7 +265,7 @@ service cloud.firestore {
         allow update: if isVerified() && isOwner(userId) && isValidId(slotId) && isValidMealPlanSlot(incoming(), userId) &&
           incoming().ownerId == existing().ownerId &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'day', 'mealType', 'recipeId', 'recipeTitle', 'servings',
+            'day', 'mealType', 'memberId', 'recipeId', 'recipeTitle', 'servings',
             'cooked', 'recipeData', 'feedbackRating', 'feedbackComment', 'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidId(slotId);
@@ -269,7 +279,7 @@ service cloud.firestore {
         allow update: if isVerified() && isOwner(userId) && isValidId(itemId) && isValidShoppingItem(incoming(), userId) &&
           incoming().ownerId == existing().ownerId &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'category', 'quantity', 'unit', 'checked', 'note'
+            'name', 'category', 'quantity', 'unit', 'checked', 'note', 'estimatedCost'
           ]);
         allow delete: if isOwner(userId) && isValidId(itemId);
       }

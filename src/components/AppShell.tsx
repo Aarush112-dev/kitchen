@@ -13,6 +13,7 @@ import {
   LogIn,
   LogOut,
   CloudCheck,
+  Users,
 } from 'lucide-react';
 import { usePantry } from '../context/PantryContext';
 import { getLevelInfo } from '../lib/gamification';
@@ -30,7 +31,17 @@ const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: React.ComponentType<{
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { activePage, setActivePage, state, user, syncing, openLoginPage, handleSignOut } = usePantry();
+  const {
+    activePage,
+    setActivePage,
+    state,
+    user,
+    syncing,
+    activeMemberId,
+    setActiveMemberId,
+    openLoginPage,
+    handleSignOut,
+  } = usePantry();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const level = getLevelInfo(state.profile.xp);
@@ -48,14 +59,35 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen bg-[#fcfbf6] border-r border-[#d7e1ce] px-4 py-6">
         <button
           onClick={() => navigate('dashboard')}
-          className="text-left px-3 pb-6 border-b border-[#e5ede0]"
+          className="text-left px-3 pb-4 border-b border-[#e5ede0]"
         >
           <span className="font-display text-2xl font-semibold tracking-tight text-[#1d1a39] whitespace-nowrap">
             Pantrywise
           </span>
         </button>
 
-        <nav className="mt-5 flex-1 space-y-1" aria-label="Main navigation">
+        {/* Active Family Profile Switcher */}
+        <div className="mt-4 px-2 pb-4 border-b border-[#e5ede0]">
+          <label className="flex items-center gap-1.5 text-[11px] font-semibold text-[#56526d] mb-1.5 px-1">
+            <Users className="h-3.5 w-3.5 text-[#2e5e3e]" />
+            Active profile
+          </label>
+          <select
+            aria-label="Switch family profile"
+            value={activeMemberId}
+            onChange={(e) => setActiveMemberId(e.target.value)}
+            className="h-9 w-full rounded-lg border border-[#d7e1ce] bg-white px-2.5 text-xs font-medium text-[#1d1a39] focus:border-[#2e5e3e] outline-none"
+          >
+            <option value="family">Shared Family</option>
+            {state.profile.householdMembers.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name} ({m.role})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <nav className="mt-4 flex-1 space-y-1" aria-label="Main navigation">
           {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = activePage === id;
             return (
@@ -147,7 +179,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <nav className="mt-4 flex-1 space-y-1">
+            <div className="mt-3 pb-3 border-b border-[#e5ede0]">
+              <label className="flex items-center gap-1.5 text-[11px] font-semibold text-[#56526d] mb-1">
+                <Users className="h-3.5 w-3.5 text-[#2e5e3e]" />
+                Active profile
+              </label>
+              <select
+                aria-label="Switch family profile"
+                value={activeMemberId}
+                onChange={(e) => setActiveMemberId(e.target.value)}
+                className="h-10 w-full rounded-lg border border-[#d7e1ce] bg-white px-2.5 text-sm font-medium text-[#1d1a39]"
+              >
+                <option value="family">Shared Family</option>
+                {state.profile.householdMembers.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.role})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <nav className="mt-3 flex-1 space-y-1">
               {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
                 const active = activePage === id;
                 return (

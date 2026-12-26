@@ -11,12 +11,14 @@ import {
 import { usePantry } from '../context/PantryContext';
 import { computeRecipeMatch, daysUntilExpiry } from '../lib/ingredientMatch';
 import { ACHIEVEMENTS, getLevelInfo } from '../lib/gamification';
+import { computeShoppingBudgetSummary, formatMoney } from '../lib/budget';
 import { IMAGES } from '../lib/images';
 import { DAYS_OF_WEEK } from '../lib/seedData';
 import { FoodImage } from '../components/FoodImage';
+import { MacroPieChart } from '../components/MacroPieChart';
 
 export function DashboardPage() {
-  const { state, setActivePage, setSelectedRecipe, setPendingAssistantPrompt } = usePantry();
+  const { state, activeMember, activeMealPlan, setActivePage, setSelectedRecipe, setPendingAssistantPrompt } = usePantry();
   const [quickPrompt, setQuickPrompt] = useState('');
 
   const expiringSoon = useMemo(() => {
@@ -35,6 +37,11 @@ export function DashboardPage() {
   const topRec = rankedRecipes[0];
   const level = getLevelInfo(state.profile.xp);
   const uncheckedShopping = state.shopping.filter((i) => !i.checked).length;
+  const currency = state.profile.budgetCurrency || 'GBP';
+  const budgetSummary = useMemo(
+    () => computeShoppingBudgetSummary(state.shopping, state.profile.weeklyBudget ?? 110),
+    [state.shopping, state.profile.weeklyBudget]
+  );
 
   const personalizedSubtitle = useMemo(() => {
     if (expiringSoon.length >= 2) {
@@ -61,7 +68,7 @@ export function DashboardPage() {
       <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="max-w-2xl">
           <p className="text-xs font-medium text-[#56526d]">
-            {state.profile.displayName} · {state.profile.householdSize} servings
+            {activeMember ? `${activeMember.name} · ${activeMember.role}` : `${state.profile.displayName} · ${state.profile.householdSize} servings`}
           </p>
           <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#1d1a39] mt-1 leading-tight">
             Good evening! What are we cooking today?
@@ -110,6 +117,7 @@ export function DashboardPage() {
                 <span>·</span>
                 <span>{topRec.match.available.length} of {topRec.recipe.ingredients.length} ingredients ready</span>
               </div>
+              <MacroPieChart nutrition={topRec.recipe.nutrition} variant="card" className="mt-4" />
               {topRec.recipe.usageNote && (
                 <p className="mt-3 text-xs text-[#8a5a10] bg-[#fbf3d5] rounded-lg px-3 py-2">
                   {topRec.recipe.usageNote}
@@ -145,16 +153,20 @@ export function DashboardPage() {
           </p>
         </div>
         <div>
-          <p className="text-xs text-[#56526d]">Meals planned</p>
-          <p className="font-display text-2xl font-semibold text-[#1d1a39] mt-0.5">{state.mealPlan.length} this week</p>
+          <p className="text-xs text-[#56526d]">Meals planned ({activeMember ? activeMember.name : 'Family'})</p>
+          <p className="font-display text-2xl font-semibold text-[#1d1a39] mt-0.5">{activeMealPlan.length} this week</p>
           <p className="text-xs text-[#56526d] mt-0.5">
-            {state.mealPlan.filter((m) => m.cooked).length} cooked so far
+            {activeMealPlan.filter((m) => m.cooked).length} cooked so far
           </p>
         </div>
         <div>
-          <p className="text-xs text-[#56526d]">Shopping list</p>
+          <p className="text-xs text-[#56526d]">Shopping &amp; budget</p>
           <p className="font-display text-2xl font-semibold text-[#1d1a39] mt-0.5">{uncheckedShopping} to buy</p>
-          <p className="text-xs text-[#2e5e3e] mt-0.5">Auto-subtracted pantry</p>
+          <p className={`text-xs mt-0.5 ${budgetSummary.overBudget ? 'text-[#a33226] font-medium' : 'text-[#2e5e3e]'}`}>
+            {budgetSummary.weeklyBudget > 0
+              ? `${formatMoney(budgetSummary.totalEstimated, currency)} / ${formatMoney(budgetSummary.weeklyBudget, currency)}`
+              : formatMoney(budgetSummary.totalEstimated, currency)}
+          </p>
         </div>
         <div>
           <p className="text-xs text-[#56526d]">Cooking streak</p>
@@ -261,7 +273,7 @@ export function DashboardPage() {
             </div>
             <ul className="mt-3 divide-y divide-[#e5ede0]">
               {DAYS_OF_WEEK.slice(0, 5).map((day) => {
-                const slot = state.mealPlan.find((s) => s.day === day && s.mealType === 'Dinner');
+                const slot = activeMealPlan.find((s) => s.day === day && s.mealType === 'Dinner');
                 return (
                   <li key={day} className="py-2.5 flex items-baseline justify-between gap-3">
                     <span className="text-xs font-semibold text-[#56526d] w-20 shrink-0">{day.slice(0, 3)}</span>

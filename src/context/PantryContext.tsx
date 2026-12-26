@@ -17,6 +17,7 @@ import {
   signInWithGoogle,
   signOutUser,
   toggleShoppingItemInCloud,
+  updateShoppingItemCostInCloud,
 } from '../lib/firebase';
 import { INITIAL_STATE } from '../lib/seedData';
 import { checkNewAchievements } from '../lib/gamification';
@@ -27,16 +28,27 @@ import type {
   ChatMessage,
   DayOfWeek,
   FeedbackEntry,
+  HouseholdMember,
   KitchenItem,
   MealPlanSlot,
   MealType,
+  MemberRecipeTweak,
   NavPage,
+  NutritionGoals,
   Recipe,
   ShoppingItem,
   UserProfile,
 } from '../types';
 
 const STORAGE_KEY = 'pantrywise_state_v1';
+const ACTIVE_MEMBER_KEY = 'pantrywise_active_member_v1';
+
+export function makeSlotId(day: DayOfWeek, mealType: MealType, memberId = 'family'): string {
+  const base = `${day.toLowerCase().slice(0, 3)}-${mealType.toLowerCase().slice(0, 2)}`;
+  if (!memberId || memberId === 'family') return `slot-${base}`;
+  const cleanMember = memberId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 40);
+  return `slot-${cleanMember}-${base}`;
+}
 
 export interface ToastMessage {
   id: string;
@@ -68,6 +80,15 @@ interface PantryContextValue {
   handleSignIn: () => Promise<void>;
   handleSignOut: () => Promise<void>;
 
+  // Family profiles (multiple profiles on one account)
+  activeMemberId: string;
+  setActiveMemberId: (id: string) => void;
+  activeMember: HouseholdMember | null;
+  effectiveProfile: UserProfile;
+  activeMealPlan: MealPlanSlot[];
+  updateActiveNutritionGoals: (goals: NutritionGoals) => void;
+  updateMember: (member: HouseholdMember) => void;
+
   // Profile & memory
   updateProfile: (patch: Partial<UserProfile>) => void;
   addMemoryNotes: (notes: string[]) => void;
@@ -82,13 +103,15 @@ interface PantryContextValue {
   addRecipes: (recipes: Recipe[]) => void;
   toggleFavoriteRecipe: (id: string) => void;
   markRecipeCooked: (recipe: Recipe, slotId?: string) => void;
+  updateRecipeMemberTweaks: (recipeId: string, memberTweaks: MemberRecipeTweak[]) => void;
+  updateMultipleRecipeMemberTweaks: (updates: Array<{ recipeId: string; memberTweaks: MemberRecipeTweak[] }>) => void;
 
   // Meal planner
-  assignMealToSlot: (day: DayOfWeek, mealType: MealType, recipe: Recipe, servings?: number) => void;
+  assignMealToSlot: (day: DayOfWeek, mealType: MealType, recipe: Recipe, servings?: number, targetMemberId?: string) => void;
   moveMealSlot: (slotId: string, toDay: DayOfWeek, toMealType: MealType) => void;
   updateMealSlotServings: (slotId: string, servings: number) => void;
   removeMealSlot: (slotId: string) => void;
-  replaceMealPlan: (slots: MealPlanSlot[], newRecipes: Recipe[]) => void;
+  replaceMealPlan: (slots: MealPlanSlot[], newRecipes: Recipe[], targetMemberId?: string) => void;
   getRecipeById: (recipeId: string, fallback?: Recipe) => Recipe | undefined;
 
   // Shopping
@@ -96,6 +119,7 @@ interface PantryContextValue {
   replaceShoppingItems: (items: ShoppingItem[]) => void;
   addShoppingItem: (item: Omit<ShoppingItem, 'id' | 'checked'>) => void;
   toggleShoppingItem: (id: string) => void;
+  updateShoppingItemCost: (id: string, cost: number | undefined) => void;
   removeShoppingItem: (id: string) => void;
   clearCheckedShopping: () => void;
 
@@ -105,24 +129,55 @@ interface PantryContextValue {
   addFeedbackEntry: (entry: FeedbackEntry, extraDislikes?: string[], extraFavorites?: string[]) => void;
 
   // Reset
+  resetProgressStats: () => void;
   resetDemoData: () => void;
 }
 
 const PantryContext = createContext<PantryContextValue | null>(null);
+
+function isUntouchedSeedStats(p: Partial<UserProfile>): boolean {
+  return (
+    !p.lastCookedDate &&
+    p.xp === 420 &&
+    p.dailyStreak === 4 &&
+    p.cookedCount === 6 &&
+    p.wasteSavedCount === 2 &&
+    p.pantryOnlyCount === 2
+  );
+}
+
+function zeroOutProgressProfile(p: UserProfile): UserProfile {
+  return {
+    ...p,
+    xp: 0,
+    dailyStreak: 0,
+    weeklyStreak: 0,
+    lastCookedDate: undefined,
+    cookedCount: 0,
+    wasteSavedCount: 0,
+    pantryOnlyCount: 0,
+    cuisinesTried: [],
+    unlockedAchievements: [],
+  };
+}
 
 function loadLocalState(): AppStateData {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return INITIAL_STATE;
     const parsed = JSON.parse(raw) as Partial<AppStateData>;
+    const mergedProfile = { ...INITIAL_STATE.profile, ...(parsed.profile || {}) };
+    const cleanSeed = isUntouchedSeedStats(mergedProfile);
+    const recipes = Array.isArray(parsed.recipes) ? parsed.recipes : INITIAL_STATE.recipes;
+    const feedback = Array.isArray(parsed.feedback) ? parsed.feedback : INITIAL_STATE.feedback;
     return {
-      profile: { ...INITIAL_STATE.profile, ...(parsed.profile || {}) },
+      profile: cleanSeed ? zeroOutProgressProfile(mergedProfile) : mergedProfile,
       inventory: Array.isArray(parsed.inventory) ? parsed.inventory : INITIAL_STATE.inventory,
-      recipes: Array.isArray(parsed.recipes) ? parsed.recipes : INITIAL_STATE.recipes,
+      recipes: cleanSeed ? recipes.map((r) => ({ ...r, timesCooked: 0 })) : recipes,
       mealPlan: Array.isArray(parsed.mealPlan) ? parsed.mealPlan : INITIAL_STATE.mealPlan,
       shopping: Array.isArray(parsed.shopping) ? parsed.shopping : INITIAL_STATE.shopping,
       messages: Array.isArray(parsed.messages) && parsed.messages.length ? parsed.messages : INITIAL_STATE.messages,
-      feedback: Array.isArray(parsed.feedback) ? parsed.feedback : INITIAL_STATE.feedback,
+      feedback: cleanSeed ? feedback.filter((f) => f.id !== 'fb-1') : feedback,
     };
   } catch {
     return INITIAL_STATE;
@@ -146,6 +201,49 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
   const [selectedRecipe, setSelectedRecipe] = useState<Recipe | null>(null);
   const [pendingAssistantPrompt, setPendingAssistantPrompt] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [activeMemberId, setActiveMemberIdRaw] = useState<string>(() => {
+    try {
+      return localStorage.getItem(ACTIVE_MEMBER_KEY) || 'family';
+    } catch {
+      return 'family';
+    }
+  });
+
+  const setActiveMemberId = useCallback((id: string) => {
+    setActiveMemberIdRaw(id);
+    try {
+      localStorage.setItem(ACTIVE_MEMBER_KEY, id);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // Fall back to 'family' if the selected member was deleted
+  const resolvedMemberId =
+    activeMemberId !== 'family' && state.profile.householdMembers.some((m) => m.id === activeMemberId)
+      ? activeMemberId
+      : 'family';
+
+  const activeMember =
+    resolvedMemberId === 'family'
+      ? null
+      : state.profile.householdMembers.find((m) => m.id === resolvedMemberId) || null;
+
+  const effectiveProfile: UserProfile = activeMember
+    ? {
+        ...state.profile,
+        displayName: activeMember.name,
+        householdSize: 1,
+        dietary: activeMember.dietary?.length ? activeMember.dietary : state.profile.dietary,
+        allergies: Array.from(new Set([...(state.profile.allergies || []), ...(activeMember.allergies || [])])),
+        dislikes: Array.from(new Set([...(state.profile.dislikes || []), ...(activeMember.dislikes || [])])),
+        nutritionGoals: activeMember.nutritionGoals || state.profile.nutritionGoals,
+      }
+    : state.profile;
+
+  const activeMealPlan = state.mealPlan.filter(
+    (s) => (s.memberId || 'family') === resolvedMemberId
+  );
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -178,15 +276,28 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
       try {
         const cloud = await loadUserCloudState(nextUser.uid);
         if (cloud && cloud.profile) {
-          setState((prev) => ({
-            profile: { ...prev.profile, ...cloud.profile, email: nextUser.email || cloud.profile?.email },
-            inventory: cloud.inventory ?? prev.inventory,
-            recipes: cloud.recipes?.length ? cloud.recipes : prev.recipes,
-            mealPlan: cloud.mealPlan ?? prev.mealPlan,
-            shopping: cloud.shopping ?? prev.shopping,
-            messages: cloud.messages?.length ? cloud.messages : prev.messages,
-            feedback: cloud.feedback ?? prev.feedback,
-          }));
+          const cleanSeed = isUntouchedSeedStats(cloud.profile);
+          setState((prev) => {
+            const mergedProfile = { ...prev.profile, ...cloud.profile, email: nextUser.email || cloud.profile?.email };
+            const nextProfile = cleanSeed ? zeroOutProgressProfile(mergedProfile) : mergedProfile;
+            const rawRecipes = cloud.recipes?.length ? cloud.recipes : prev.recipes;
+            const nextRecipes = cleanSeed ? rawRecipes.map((r) => ({ ...r, timesCooked: 0 })) : rawRecipes;
+            const rawFeedback = cloud.feedback ?? prev.feedback;
+            const nextFeedback = cleanSeed ? rawFeedback.filter((f) => f.id !== 'fb-1') : rawFeedback;
+            if (cleanSeed) {
+              saveProfileToCloud(nextUser.uid, nextProfile).catch(console.error);
+              nextRecipes.forEach((r) => saveRecipeToCloud(nextUser.uid, r).catch(console.error));
+            }
+            return {
+              profile: nextProfile,
+              inventory: cloud.inventory ?? prev.inventory,
+              recipes: nextRecipes,
+              mealPlan: cloud.mealPlan ?? prev.mealPlan,
+              shopping: cloud.shopping ?? prev.shopping,
+              messages: cloud.messages?.length ? cloud.messages : prev.messages,
+              feedback: nextFeedback,
+            };
+          });
           pushToast({ title: 'Household synced', description: `Loaded your saved kitchen for ${nextUser.displayName || nextUser.email}.`, tone: 'success' });
         } else {
           // First-time cloud user: seed their current local workspace to Firestore
@@ -272,6 +383,29 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
       });
     },
     [syncProfile]
+  );
+
+  const updateMember = useCallback(
+    (member: HouseholdMember) => {
+      setState((prev) => {
+        const nextMembers = prev.profile.householdMembers.map((m) => (m.id === member.id ? member : m));
+        const nextProfile = { ...prev.profile, householdMembers: nextMembers, updatedAt: new Date().toISOString() };
+        syncProfile(nextProfile);
+        return { ...prev, profile: nextProfile };
+      });
+    },
+    [syncProfile]
+  );
+
+  const updateActiveNutritionGoals = useCallback(
+    (goals: NutritionGoals) => {
+      if (activeMember) {
+        updateMember({ ...activeMember, nutritionGoals: goals });
+      } else {
+        updateProfile({ nutritionGoals: goals });
+      }
+    },
+    [activeMember, updateMember, updateProfile]
   );
 
   const addMemoryNotes = useCallback(
@@ -383,6 +517,50 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
     [user]
   );
 
+  const updateMultipleRecipeMemberTweaks = useCallback(
+    (updates: Array<{ recipeId: string; memberTweaks: MemberRecipeTweak[] }>) => {
+      if (updates.length === 0) return;
+      const tweakMap = new Map(updates.map((u) => [u.recipeId, u.memberTweaks]));
+      setState((prev) => {
+        const updatedRecipes: Recipe[] = [];
+        const nextRecipes = prev.recipes.map((r) => {
+          const tweaks = tweakMap.get(r.id);
+          if (!tweaks) return r;
+          const next = { ...r, memberTweaks: tweaks };
+          updatedRecipes.push(next);
+          return next;
+        });
+
+        const updatedSlots: MealPlanSlot[] = [];
+        const nextPlan = prev.mealPlan.map((s) => {
+          const tweaks = tweakMap.get(s.recipeId);
+          if (!tweaks) return s;
+          const baseData = s.recipeData || prev.recipes.find((r) => r.id === s.recipeId);
+          const nextSlot: MealPlanSlot = baseData
+            ? { ...s, recipeData: { ...baseData, memberTweaks: tweaks } }
+            : s;
+          updatedSlots.push(nextSlot);
+          return nextSlot;
+        });
+
+        if (user) {
+          updatedRecipes.forEach((r) => saveRecipeToCloud(user.uid, r).catch(console.error));
+          updatedSlots.forEach((s) => saveMealPlanSlotToCloud(user.uid, s).catch(console.error));
+        }
+
+        return { ...prev, recipes: nextRecipes, mealPlan: nextPlan };
+      });
+    },
+    [user]
+  );
+
+  const updateRecipeMemberTweaks = useCallback(
+    (recipeId: string, memberTweaks: MemberRecipeTweak[]) => {
+      updateMultipleRecipeMemberTweaks([{ recipeId, memberTweaks }]);
+    },
+    [updateMultipleRecipeMemberTweaks]
+  );
+
   const markRecipeCooked = useCallback(
     (recipe: Recipe, slotId?: string) => {
       const today = new Date().toISOString().split('T')[0];
@@ -417,10 +595,10 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
         const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
         const nextDailyStreak =
           prev.profile.lastCookedDate === today
-            ? prev.profile.dailyStreak
+            ? Math.max(1, prev.profile.dailyStreak)
             : prev.profile.lastCookedDate === yesterday
               ? prev.profile.dailyStreak + 1
-              : Math.max(1, prev.profile.dailyStreak);
+              : 1;
 
         const nextProfile = checkAndGrantAchievements(
           {
@@ -468,19 +646,22 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
   );
 
   const assignMealToSlot = useCallback(
-    (day: DayOfWeek, mealType: MealType, recipe: Recipe, servings?: number) => {
-      const slotId = `slot-${day.toLowerCase().slice(0, 3)}-${mealType.toLowerCase().slice(0, 2)}`;
+    (day: DayOfWeek, mealType: MealType, recipe: Recipe, servings?: number, targetMemberId?: string) => {
+      const mId = targetMemberId ?? resolvedMemberId;
+      const slotId = makeSlotId(day, mealType, mId);
       const enrichedRecipe: Recipe = {
         ...recipe,
         imageUrl: recipe.imageUrl || pickRecipeImage(recipe.cuisine, recipe.title),
       };
+      const defaultServings = mId === 'family' ? state.profile.householdSize : 1;
       const slot: MealPlanSlot = {
         id: slotId,
         day,
         mealType,
+        ...(mId !== 'family' ? { memberId: mId } : {}),
         recipeId: enrichedRecipe.id,
         recipeTitle: enrichedRecipe.title,
-        servings: servings ?? state.profile.householdSize,
+        servings: servings ?? defaultServings,
         cooked: false,
         recipeData: enrichedRecipe,
       };
@@ -496,13 +677,17 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
         }
         return { ...prev, recipes: nextRecipes, mealPlan: nextPlan, profile: nextProfile };
       });
+      const ownerName =
+        mId === 'family'
+          ? 'Shared Family'
+          : state.profile.householdMembers.find((m) => m.id === mId)?.name || 'profile';
       pushToast({
-        title: `Scheduled for ${day}`,
+        title: `Scheduled for ${day} (${ownerName})`,
         description: `${enrichedRecipe.title} added to ${mealType}.`,
         tone: 'success',
       });
     },
-    [checkAndGrantAchievements, pushToast, state.profile.householdSize, syncProfile, user]
+    [checkAndGrantAchievements, pushToast, resolvedMemberId, state.profile.householdMembers, state.profile.householdSize, syncProfile, user]
   );
 
   const moveMealSlot = useCallback(
@@ -510,7 +695,8 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
       setState((prev) => {
         const moving = prev.mealPlan.find((s) => s.id === slotId);
         if (!moving) return prev;
-        const targetId = `slot-${toDay.toLowerCase().slice(0, 3)}-${toMealType.toLowerCase().slice(0, 2)}`;
+        const mId = moving.memberId || 'family';
+        const targetId = makeSlotId(toDay, toMealType, mId);
         if (targetId === slotId) return prev;
         const existingTarget = prev.mealPlan.find((s) => s.id === targetId);
         const rest = prev.mealPlan.filter((s) => s.id !== slotId && s.id !== targetId);
@@ -563,27 +749,47 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
   );
 
   const replaceMealPlan = useCallback(
-    (slots: MealPlanSlot[], newRecipes: Recipe[]) => {
+    (slots: MealPlanSlot[], newRecipes: Recipe[], targetMemberId?: string) => {
+      const mId = targetMemberId ?? resolvedMemberId;
       setState((prev) => {
+        const scopedSlots = slots.map((s) => ({
+          ...s,
+          id: makeSlotId(s.day, s.mealType, mId),
+          ...(mId !== 'family' ? { memberId: mId } : { memberId: undefined }),
+        }));
+        const removedOld = prev.mealPlan.filter((s) => (s.memberId || 'family') === mId);
+        const keptOtherProfiles = prev.mealPlan.filter((s) => (s.memberId || 'family') !== mId);
+        const nextPlan = [...keptOtherProfiles, ...scopedSlots];
         const mergedRecipes = [
           ...newRecipes,
           ...prev.recipes.filter((old) => !newRecipes.some((nr) => nr.id === old.id)),
         ];
         const nextProfile = checkAndGrantAchievements(
           { ...prev.profile, xp: prev.profile.xp + 60 },
-          slots.length,
+          nextPlan.length,
           prev.feedback.length
         );
         syncProfile(nextProfile);
         if (user) {
+          removedOld
+            .filter((old) => !scopedSlots.some((ns) => ns.id === old.id))
+            .forEach((old) => deleteMealPlanSlotFromCloud(user.uid, old.id).catch(console.error));
           newRecipes.forEach((r) => saveRecipeToCloud(user.uid, r).catch(console.error));
-          slots.forEach((s) => saveMealPlanSlotToCloud(user.uid, s).catch(console.error));
+          scopedSlots.forEach((s) => saveMealPlanSlotToCloud(user.uid, s).catch(console.error));
         }
-        return { ...prev, recipes: mergedRecipes, mealPlan: slots, profile: nextProfile };
+        return { ...prev, recipes: mergedRecipes, mealPlan: nextPlan, profile: nextProfile };
       });
-      pushToast({ title: 'Weekly plan ready (+60 XP)', description: 'Meals optimized to share ingredients across the week.', tone: 'success' });
+      const ownerName =
+        mId === 'family'
+          ? 'Shared Family'
+          : state.profile.householdMembers.find((m) => m.id === mId)?.name || 'profile';
+      pushToast({
+        title: `${ownerName} plan ready (+60 XP)`,
+        description: 'Meals optimized to share fridge ingredients without overwriting other profiles.',
+        tone: 'success',
+      });
     },
-    [checkAndGrantAchievements, pushToast, syncProfile, user]
+    [checkAndGrantAchievements, pushToast, resolvedMemberId, state.profile.householdMembers, syncProfile, user]
   );
 
   const getRecipeById = useCallback(
@@ -601,12 +807,16 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
       for (const slot of prev.mealPlan) {
         const recipe = prev.recipes.find((r) => r.id === slot.recipeId) || slot.recipeData;
         if (!recipe) continue;
+        const memberName = slot.memberId
+          ? prev.profile.householdMembers.find((m) => m.id === slot.memberId)?.name
+          : undefined;
+        const slotTag = memberName ? `${memberName} · ${slot.day.slice(0, 3)}` : slot.day;
         const match = computeRecipeMatch(recipe, prev.inventory);
         for (const ing of [...match.missing, ...match.partial]) {
           const key = ing.name.toLowerCase().trim();
           const existing = neededMap.get(key);
           if (existing) {
-            existing.note = existing.note?.includes(slot.day) ? existing.note : `${existing.note}, ${slot.day}`;
+            existing.note = existing.note?.includes(slotTag) ? existing.note : `${existing.note}, ${slotTag}`;
           } else {
             neededMap.set(key, {
               id: `shop-${key.replace(/[^a-z0-9]/g, '-')}-${Date.now().toString(36).slice(-4)}`,
@@ -618,7 +828,7 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
               unit: ing.unit || '',
               checked: false,
               source: 'plan',
-              note: `For ${slot.day} (${recipe.title})`,
+              note: `For ${slotTag} (${recipe.title})`,
             });
           }
         }
@@ -671,6 +881,25 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
           shopping: prev.shopping.map((i) => (i.id === id ? { ...i, checked: !i.checked } : i)),
         };
       });
+    },
+    [user]
+  );
+
+  const updateShoppingItemCost = useCallback(
+    (id: string, cost: number | undefined) => {
+      const normalized =
+        typeof cost === 'number' && Number.isFinite(cost) && cost >= 0
+          ? Math.min(5000, Number(cost.toFixed(2)))
+          : undefined;
+      setState((prev) => ({
+        ...prev,
+        shopping: prev.shopping.map((i) =>
+          i.id === id ? { ...i, estimatedCost: normalized } : i
+        ),
+      }));
+      if (user) {
+        updateShoppingItemCostInCloud(user.uid, id, normalized ?? null).catch(console.error);
+      }
     },
     [user]
   );
@@ -796,6 +1025,13 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
             tone: 'success',
           });
         },
+        activeMemberId: resolvedMemberId,
+        setActiveMemberId,
+        activeMember,
+        effectiveProfile,
+        activeMealPlan,
+        updateActiveNutritionGoals,
+        updateMember,
         updateProfile,
         addMemoryNotes,
         awardXp,
@@ -805,6 +1041,8 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
         addRecipes,
         toggleFavoriteRecipe,
         markRecipeCooked,
+        updateRecipeMemberTweaks,
+        updateMultipleRecipeMemberTweaks,
         assignMealToSlot,
         moveMealSlot,
         updateMealSlotServings,
@@ -815,11 +1053,36 @@ export function PantryProvider({ children }: { children: React.ReactNode }) {
         replaceShoppingItems,
         addShoppingItem,
         toggleShoppingItem,
+        updateShoppingItemCost,
         removeShoppingItem,
         clearCheckedShopping,
         appendChatMessage,
         clearChatHistory,
         addFeedbackEntry,
+        resetProgressStats: () => {
+          setState((prev) => {
+            const nextProfile = zeroOutProgressProfile(prev.profile);
+            const nextRecipes = prev.recipes.map((r) => ({ ...r, timesCooked: 0 }));
+            const nextPlan = prev.mealPlan.map((s) => ({ ...s, cooked: false }));
+            syncProfile(nextProfile);
+            if (user) {
+              nextRecipes.forEach((r) => saveRecipeToCloud(user.uid, r).catch(console.error));
+              nextPlan.forEach((s) => saveMealPlanSlotToCloud(user.uid, s).catch(console.error));
+            }
+            return {
+              ...prev,
+              profile: nextProfile,
+              recipes: nextRecipes,
+              mealPlan: nextPlan,
+              feedback: [],
+            };
+          });
+          pushToast({
+            title: 'Progress reset',
+            description: 'XP, streaks, cooked counts, and achievements now start fresh from zero.',
+            tone: 'info',
+          });
+        },
         resetDemoData,
       }}
     >

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   X,
   Clock,
@@ -9,29 +9,40 @@ import {
   Loader2,
   Star,
   Wand2,
+  SlidersHorizontal,
+  ShoppingBasket,
 } from 'lucide-react';
 import { usePantry } from '../context/PantryContext';
 import { computeRecipeMatch } from '../lib/ingredientMatch';
-import { apiAdaptRecipe, apiAnalyzeFeedback } from '../lib/api';
+import { apiAdaptRecipe, apiAnalyzeFeedback, apiBalanceFamilyMeal } from '../lib/api';
 import { DAYS_OF_WEEK } from '../lib/seedData';
 import type { DayOfWeek, MealType, Recipe } from '../types';
 import { FoodImage } from './FoodImage';
+import { MacroPieChart } from './MacroPieChart';
 
 export function RecipeDetailModal() {
   const {
     selectedRecipe,
     setSelectedRecipe,
     state,
+    activeMemberId,
+    effectiveProfile,
     toggleFavoriteRecipe,
     assignMealToSlot,
     markRecipeCooked,
     addRecipes,
+    updateRecipeMemberTweaks,
+    addShoppingItem,
     addFeedbackEntry,
     pushToast,
   } = usePantry();
 
   const [adaptPrompt, setAdaptPrompt] = useState('');
   const [adapting, setAdapting] = useState(false);
+  const [balancing, setBalancing] = useState(false);
+  const [adaptElapsed, setAdaptElapsed] = useState(0);
+  const [updatePlannedSlots, setUpdatePlannedSlots] = useState(true);
+  const [targetMemberId, setTargetMemberId] = useState<string>(activeMemberId);
   const [planDay, setPlanDay] = useState<DayOfWeek>('Friday');
   const [planMealType, setPlanMealType] = useState<MealType>('Dinner');
   const [servings, setServings] = useState<number>(selectedRecipe?.servings || 4);
@@ -39,10 +50,43 @@ export function RecipeDetailModal() {
   const [comment, setComment] = useState('');
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
 
-  if (!selectedRecipe) return null;
+  const liveRecipe = selectedRecipe
+    ? state.recipes.find((r) => r.id === selectedRecipe.id) || selectedRecipe
+    : null;
 
-  const liveRecipe = state.recipes.find((r) => r.id === selectedRecipe.id) || selectedRecipe;
+  useEffect(() => {
+    if (liveRecipe) {
+      setServings(liveRecipe.servings || 4);
+    }
+  }, [liveRecipe?.id, liveRecipe?.servings]);
+
+  useEffect(() => {
+    setTargetMemberId(activeMemberId);
+  }, [activeMemberId, liveRecipe?.id]);
+
+  useEffect(() => {
+    if (!adapting) {
+      setAdaptElapsed(0);
+      return;
+    }
+    const id = window.setInterval(() => setAdaptElapsed((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [adapting]);
+
+  if (!liveRecipe) return null;
+
   const match = computeRecipeMatch(liveRecipe, state.inventory);
+  const plannedSlots = state.mealPlan.filter((s) => s.recipeId === liveRecipe.id);
+  const formatSlotOwner = (memberId?: string) => {
+    if (!memberId || memberId === 'family') return 'Shared Family';
+    return state.profile.householdMembers.find((m) => m.id === memberId)?.name || 'Family member';
+  };
+  const formatSlotLabel = (slot: (typeof plannedSlots)[number]) => {
+    const owner = formatSlotOwner(slot.memberId);
+    return owner === 'Shared Family'
+      ? `Shared ${slot.day} ${slot.mealType}`
+      : `${owner}'s ${slot.day} ${slot.mealType}`;
+  };
 
   const handleAdapt = async (preset?: string) => {
     const instruction = (preset || adaptPrompt).trim();
@@ -53,7 +97,7 @@ export function RecipeDetailModal() {
         recipe: liveRecipe,
         instruction,
         inventory: state.inventory,
-        profile: state.profile,
+        profile: effectiveProfile,
       });
       const adapted: Recipe = {
         ...recipe,
@@ -63,9 +107,21 @@ export function RecipeDetailModal() {
         createdAt: new Date().toISOString(),
       };
       addRecipes([adapted]);
+      if (updatePlannedSlots && plannedSlots.length > 0) {
+        plannedSlots.forEach((slot) => {
+          assignMealToSlot(slot.day, slot.mealType, adapted, slot.servings, slot.memberId || 'family');
+        });
+      }
       setSelectedRecipe(adapted);
       setAdaptPrompt('');
-      pushToast({ title: 'Recipe adapted', description: `Created "${adapted.title}".`, tone: 'success' });
+      pushToast({
+        title: 'Recipe adapted',
+        description:
+          updatePlannedSlots && plannedSlots.length > 0
+            ? `Updated ${plannedSlots.map(formatSlotLabel).join(', ')} to "${adapted.title}".`
+            : `Created "${adapted.title}".`,
+        tone: 'success',
+      });
     } catch (err) {
       pushToast({
         title: 'Could not adapt recipe',
@@ -110,6 +166,60 @@ export function RecipeDetailModal() {
       setSubmittingFeedback(false);
     }
   };
+
+  const handleBalanceFamily = async () => {
+    if (state.profile.householdMembers.length === 0) return;
+    setBalancing(true);
+    try {
+      const res = await apiBalanceFamilyMeal({
+        recipe: liveRecipe,
+        members: state.profile.householdMembers,
+        inventory: state.inventory,
+      });
+      updateRecipeMemberTweaks(liveRecipe.id, res.memberTweaks);
+      pushToast({
+        title: 'Balanced for family',
+        description: res.balanceSummary || `Updated serving tweaks for ${res.memberTweaks.length} household members.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Could not balance meal',
+        description: err instanceof Error ? err.message : 'Please try again.',
+        tone: 'error',
+      });
+    } finally {
+      setBalancing(false);
+    }
+  };
+
+  const handleAddTweakExtras = () => {
+    const tweaks = liveRecipe.memberTweaks || [];
+    let count = 0;
+    for (const t of tweaks) {
+      for (const extra of t.extraIngredients || []) {
+        addShoppingItem({
+          name: extra.name,
+          category: 'Other',
+          quantity: extra.quantity || '1',
+          unit: extra.unit || '',
+          source: 'plan',
+          note: `For ${t.memberName}'s tweak (${liveRecipe.title})`,
+        });
+        count += 1;
+      }
+    }
+    if (count > 0) {
+      pushToast({
+        title: `Added ${count} tweak item${count === 1 ? '' : 's'}`,
+        description: 'Added to your shared shopping list.',
+        tone: 'success',
+      });
+    }
+  };
+
+  const memberTweaks = liveRecipe.memberTweaks || [];
+  const hasTweakExtras = memberTweaks.some((t) => t.extraIngredients && t.extraIngredients.length > 0);
 
   return (
     <div
@@ -185,28 +295,138 @@ export function RecipeDetailModal() {
           </p>
 
           {liveRecipe.nutrition && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 border-y border-[#e5ede0] py-4 tabular-nums">
-              <div>
-                <p className="text-xs text-[#78748f]">Calories / serving</p>
-                <p className="text-lg font-semibold text-[#1d1a39]">{Math.round(liveRecipe.nutrition.calories)} kcal</p>
+            <MacroPieChart nutrition={liveRecipe.nutrition} variant="full" />
+          )}
+
+          {/* Per-person serving tweaks for Shared Family plan */}
+          {state.profile.householdMembers.length > 0 && (
+            <div className="rounded-2xl border border-[#d7e1ce] bg-[#f2f6ec]/70 p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <SlidersHorizontal className="h-4 w-4 text-[#2e5e3e] shrink-0 mt-0.5" />
+                  <div>
+                    <h3 className="font-display text-lg font-semibold text-[#1d1a39]">
+                      Per-person serving tweaks
+                    </h3>
+                    <p className="text-xs text-[#56526d]">
+                      Small plating adjustments so everyone shares one dish while meeting their own goals and preferences.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {hasTweakExtras && (
+                    <button
+                      type="button"
+                      onClick={handleAddTweakExtras}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#d7e1ce] bg-white px-3 py-1.5 text-xs font-medium text-[#1d1a39] hover:bg-[#e5ede0] transition-colors whitespace-nowrap"
+                    >
+                      <ShoppingBasket className="h-3.5 w-3.5 text-[#2e5e3e]" />
+                      Add extras to list
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleBalanceFamily}
+                    disabled={balancing}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#2e5e3e] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#234930] disabled:opacity-60 transition-colors whitespace-nowrap"
+                  >
+                    {balancing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5" />}
+                    {balancing
+                      ? 'Balancing...'
+                      : memberTweaks.length > 0
+                        ? 'Rebalance for family'
+                        : 'Balance for family'}
+                  </button>
+                </div>
               </div>
-              <div>
-                <p className="text-xs text-[#78748f]">Protein</p>
-                <p className="text-lg font-semibold text-[#1d1a39]">{Math.round(liveRecipe.nutrition.protein)} g</p>
-              </div>
-              <div>
-                <p className="text-xs text-[#78748f]">Carbs</p>
-                <p className="text-lg font-semibold text-[#1d1a39]">{Math.round(liveRecipe.nutrition.carbs)} g</p>
-              </div>
-              <div>
-                <p className="text-xs text-[#78748f]">Fat</p>
-                <p className="text-lg font-semibold text-[#1d1a39]">{Math.round(liveRecipe.nutrition.fat)} g</p>
-              </div>
+
+              {memberTweaks.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {memberTweaks.map((t) => {
+                    const member = state.profile.householdMembers.find((m) => m.id === t.memberId);
+                    const base = liveRecipe.nutrition;
+                    const delta = t.nutritionDelta;
+                    const estP = base ? Math.max(0, Math.round(base.protein + (delta?.protein || 0))) : null;
+                    const estFib = base ? Math.max(0, Math.round((base.fiber || 0) + (delta?.fiber || 0))) : null;
+                    const estCal = base ? Math.max(0, Math.round(base.calories + (delta?.calories || 0))) : null;
+                    const deltaParts = [
+                      delta?.protein ? `${delta.protein > 0 ? '+' : ''}${Math.round(delta.protein)}g P` : null,
+                      delta?.fiber ? `${delta.fiber > 0 ? '+' : ''}${Math.round(delta.fiber)}g Fib` : null,
+                      delta?.calories ? `${delta.calories > 0 ? '+' : ''}${Math.round(delta.calories)} kcal` : null,
+                    ].filter(Boolean);
+
+                    return (
+                      <div
+                        key={t.memberId}
+                        className="rounded-xl bg-[#fcfbf6] border border-[#e5ede0] p-3.5 space-y-2"
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <p className="text-sm font-semibold text-[#1d1a39]">
+                            {t.memberName}
+                            {member?.nutritionGoals?.archetypeLabel && (
+                              <span className="ml-1.5 text-[11px] font-medium text-[#2e5e3e]">
+                                · {member.nutritionGoals.archetypeLabel}
+                              </span>
+                            )}
+                          </p>
+                          {member && (
+                            <span className="text-[11px] text-[#78748f]">{member.role}</span>
+                          )}
+                        </div>
+                        <p className="text-xs text-[#56526d] leading-relaxed">{t.tweak}</p>
+                        {t.extraIngredients && t.extraIngredients.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {t.extraIngredients.map((extra, i) => (
+                              <span
+                                key={`${extra.name}-${i}`}
+                                className="rounded-md bg-[#e5ede0] px-2 py-0.5 text-[11px] font-medium text-[#1d1a39] tabular-nums"
+                              >
+                                + {extra.quantity} {extra.unit} {extra.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {(deltaParts.length > 0 || estP !== null) && (
+                          <p className="text-[11px] text-[#56526d] pt-1 border-t border-[#e5ede0] tabular-nums">
+                            {deltaParts.length > 0 && (
+                              <span className="font-semibold text-[#2e5e3e] mr-2">
+                                {deltaParts.join(' · ')}
+                              </span>
+                            )}
+                            {estP !== null && (
+                              <span>
+                                est. {estP}g P · {estFib}g Fib · {estCal} kcal
+                              </span>
+                            )}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-[#56526d]">
+                  Click &ldquo;Balance for family&rdquo; to generate quick plating adjustments for each household member&apos;s goals, dislikes, and allergies.
+                </p>
+              )}
             </div>
           )}
 
           {/* Add to Meal Planner */}
           <div className="rounded-xl bg-[#f2f6ec] p-4 flex flex-wrap items-end gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[#56526d] mb-1">Profile</label>
+              <select
+                value={targetMemberId}
+                onChange={(e) => setTargetMemberId(e.target.value)}
+                className="h-10 rounded-lg border border-[#d7e1ce] bg-[#fcfbf6] px-3 text-sm text-[#1d1a39]"
+              >
+                <option value="family">Shared Family</option>
+                {state.profile.householdMembers.map((member) => (
+                  <option key={member.id} value={member.id}>{member.name}</option>
+                ))}
+              </select>
+            </div>
             <div>
               <label className="block text-xs font-medium text-[#56526d] mb-1">Day</label>
               <select
@@ -243,7 +463,7 @@ export function RecipeDetailModal() {
               />
             </div>
             <button
-              onClick={() => assignMealToSlot(planDay, planMealType, liveRecipe, servings)}
+              onClick={() => assignMealToSlot(planDay, planMealType, liveRecipe, servings, targetMemberId)}
               className="h-10 inline-flex items-center gap-2 rounded-lg bg-[#1d1a39] px-4 text-sm font-medium text-white hover:bg-[#2c2854] transition-colors whitespace-nowrap shrink-0"
             >
               <CalendarPlus className="h-4 w-4" />
@@ -333,12 +553,23 @@ export function RecipeDetailModal() {
               <button
                 disabled={adapting || !adaptPrompt.trim()}
                 onClick={() => handleAdapt()}
-                className="h-10 inline-flex items-center gap-2 rounded-lg bg-[#2e5e3e] px-4 text-sm font-medium text-white hover:bg-[#234930] disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="h-10 inline-flex items-center gap-2 rounded-lg bg-[#2e5e3e] px-4 text-sm font-medium text-white hover:bg-[#234930] disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
               >
                 {adapting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
-                {adapting ? 'Adapting...' : 'Adapt'}
+                {adapting ? `Adapting... ${adaptElapsed}s` : 'Adapt'}
               </button>
             </div>
+            {plannedSlots.length > 0 && (
+              <label className="flex items-center gap-2 text-xs text-[#56526d] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={updatePlannedSlots}
+                  onChange={(e) => setUpdatePlannedSlots(e.target.checked)}
+                  className="h-4 w-4 accent-[#2e5e3e]"
+                />
+                Also replace {plannedSlots.map(formatSlotLabel).join(', ')} on Meal Planner
+              </label>
+            )}
           </div>
 
           {/* Post-meal feedback */}

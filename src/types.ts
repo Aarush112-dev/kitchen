@@ -91,6 +91,44 @@ export interface RecipeNutrition {
   protein: number;
   carbs: number;
   fat: number;
+  fiber?: number;
+}
+
+export type NutritionGoalFocus =
+  | 'balanced'
+  | 'high-protein'
+  | 'high-fiber'
+  | 'protein-and-fiber'
+  | 'lower-carb';
+
+export type NutritionGoalTier = 'starter' | 'recommended' | 'intensive';
+
+export interface NutritionGoals {
+  focus?: NutritionGoalFocus;
+  archetypeId?: string;
+  archetypeLabel?: string;
+  tier?: NutritionGoalTier;
+  dailyProteinGrams?: number;
+  dailyFiberGrams?: number;
+  dailyCalories?: number;
+}
+
+export interface MemberRecipeTweak {
+  memberId: string;
+  memberName: string;
+  tweak: string;
+  extraIngredients?: Array<{
+    name: string;
+    quantity: string;
+    unit: string;
+  }>;
+  nutritionDelta?: {
+    calories?: number;
+    protein?: number;
+    carbs?: number;
+    fat?: number;
+    fiber?: number;
+  };
 }
 
 export interface Recipe {
@@ -110,6 +148,7 @@ export interface Recipe {
   steps: string[];
   nutrition?: RecipeNutrition;
   usageNote?: string;
+  memberTweaks?: MemberRecipeTweak[];
   isFavorite: boolean;
   timesCooked?: number;
   createdAt?: string;
@@ -119,6 +158,7 @@ export interface MealPlanSlot {
   id: string;
   day: DayOfWeek;
   mealType: MealType;
+  memberId?: string;
   recipeId: string;
   recipeTitle: string;
   servings: number;
@@ -129,6 +169,8 @@ export interface MealPlanSlot {
   updatedAt?: string;
 }
 
+export type BudgetCurrency = 'GBP' | 'USD' | 'EUR';
+
 export interface ShoppingItem {
   id: string;
   name: string;
@@ -138,6 +180,7 @@ export interface ShoppingItem {
   checked: boolean;
   source: 'plan' | 'manual';
   note?: string;
+  estimatedCost?: number;
   createdAt?: string;
 }
 
@@ -148,6 +191,7 @@ export interface HouseholdMember {
   dietary: string[];
   allergies: string[];
   dislikes: string[];
+  nutritionGoals?: NutritionGoals;
 }
 
 export interface ChatMessage {
@@ -177,7 +221,10 @@ export interface UserProfile {
   typicalCookTime: number;
   spiceTolerance?: 'Mild' | 'Medium' | 'Spicy';
   budgetPreference?: 'Budget-Friendly' | 'Balanced' | 'Flexible';
+  weeklyBudget?: number;
+  budgetCurrency?: BudgetCurrency;
   goals?: string[];
+  nutritionGoals?: NutritionGoals;
   onboardingCompleted?: boolean;
   dietary: string[];
   allergies: string[];

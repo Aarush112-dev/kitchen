@@ -32,6 +32,9 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({
+  prompt: 'select_account',
+});
 
 export enum OperationType {
   CREATE = 'create',
@@ -184,7 +187,10 @@ export async function saveProfileToCloud(uid: string, profile: UserProfile) {
       typicalCookTime: Math.min(240, Math.max(5, Number(profile.typicalCookTime) || 30)),
       ...(profile.spiceTolerance ? { spiceTolerance: profile.spiceTolerance } : {}),
       ...(profile.budgetPreference ? { budgetPreference: profile.budgetPreference } : {}),
+      ...(typeof profile.weeklyBudget === 'number' && profile.weeklyBudget >= 0 ? { weeklyBudget: profile.weeklyBudget } : {}),
+      ...(profile.budgetCurrency ? { budgetCurrency: profile.budgetCurrency } : {}),
       goals: (profile.goals || []).slice(0, 15),
+      ...(profile.nutritionGoals ? { nutritionGoals: profile.nutritionGoals } : {}),
       onboardingCompleted: Boolean(profile.onboardingCompleted),
       dietary: (profile.dietary || []).slice(0, 20),
       allergies: (profile.allergies || []).slice(0, 25),
@@ -269,6 +275,8 @@ export async function saveRecipeToCloud(uid: string, recipe: Recipe) {
         ingredients: (recipe.ingredients || []).slice(0, 50),
         steps: (recipe.steps || []).slice(0, 30),
         nutrition: recipe.nutrition || { calories: 0, protein: 0, carbs: 0, fat: 0 },
+        ...(recipe.usageNote ? { usageNote: recipe.usageNote.slice(0, 240) } : {}),
+        ...(recipe.memberTweaks?.length ? { memberTweaks: recipe.memberTweaks.slice(0, 12) } : {}),
         isFavorite: Boolean(recipe.isFavorite),
         timesCooked: Math.max(0, Number(recipe.timesCooked) || 0),
         createdAt: recipe.createdAt || new Date().toISOString(),
@@ -289,6 +297,7 @@ export async function saveMealPlanSlotToCloud(uid: string, slot: MealPlanSlot) {
         ownerId: uid,
         day: slot.day,
         mealType: slot.mealType,
+        ...(slot.memberId ? { memberId: slot.memberId.slice(0, 80) } : {}),
         recipeId: cleanId(slot.recipeId),
         recipeTitle: slot.recipeTitle.slice(0, 140),
         servings: Math.min(30, Math.max(1, Number(slot.servings) || 4)),
@@ -329,6 +338,9 @@ export async function saveShoppingItemToCloud(uid: string, item: ShoppingItem) {
         checked: Boolean(item.checked),
         source: item.source,
         note: (item.note || '').slice(0, 200),
+        ...(typeof item.estimatedCost === 'number' && Number.isFinite(item.estimatedCost) && item.estimatedCost >= 0
+          ? { estimatedCost: Math.min(5000, Number(item.estimatedCost.toFixed(2))) }
+          : {}),
         createdAt: item.createdAt || new Date().toISOString(),
       })
     );
@@ -342,6 +354,21 @@ export async function toggleShoppingItemInCloud(uid: string, itemId: string, che
   const path = `users/${uid}/shopping/${id}`;
   try {
     await updateDoc(doc(db, 'users', uid, 'shopping', id), { checked });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateShoppingItemCostInCloud(uid: string, itemId: string, estimatedCost: number | null) {
+  const id = cleanId(itemId);
+  const path = `users/${uid}/shopping/${id}`;
+  try {
+    if (estimatedCost === null) {
+      await updateDoc(doc(db, 'users', uid, 'shopping', id), { estimatedCost: 0 });
+    } else {
+      const safe = Math.min(5000, Math.max(0, Number(estimatedCost.toFixed(2))));
+      await updateDoc(doc(db, 'users', uid, 'shopping', id), { estimatedCost: safe });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

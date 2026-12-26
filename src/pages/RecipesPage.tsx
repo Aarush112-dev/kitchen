@@ -14,6 +14,8 @@ import { computeRecipeMatch } from '../lib/ingredientMatch';
 import { pickRecipeImage } from '../lib/images';
 import type { Recipe } from '../types';
 import { FoodImage } from '../components/FoodImage';
+import { MacroPieChart } from '../components/MacroPieChart';
+import { formatGoalSummary, getGoalFocusLabel } from '../lib/nutritionGoals';
 
 const FILTER_OPTIONS = [
   'All',
@@ -32,10 +34,13 @@ const CUISINES = ['Any', 'Italian', 'Japanese', 'Mediterranean', 'Mexican', 'Ind
 export function RecipesPage() {
   const {
     state,
+    effectiveProfile,
+    activeMember,
     addRecipes,
     setSelectedRecipe,
     toggleFavoriteRecipe,
     assignMealToSlot,
+    setActivePage,
     pushToast,
   } = usePantry();
 
@@ -55,7 +60,7 @@ export function RecipesPage() {
         activeFilter !== 'All' && activeFilter !== 'Favourites' ? [activeFilter] : [];
       const res = await apiGenerateRecipes({
         inventory: state.inventory,
-        profile: state.profile,
+        profile: effectiveProfile,
         filters,
         cuisine: cuisine === 'Any' ? undefined : cuisine,
         maxTime,
@@ -194,6 +199,15 @@ export function RecipesPage() {
               className="w-28 accent-[#2e5e3e]"
             />
           </div>
+          {formatGoalSummary(effectiveProfile.nutritionGoals) && (
+            <button
+              type="button"
+              onClick={() => setActivePage('planner')}
+              className="ml-auto text-xs font-medium text-[#2e5e3e] hover:underline whitespace-nowrap tabular-nums"
+            >
+              {activeMember ? `${activeMember.name}'s goal` : 'Goal'}: {getGoalFocusLabel(effectiveProfile.nutritionGoals?.focus, effectiveProfile.nutritionGoals?.archetypeLabel)} ({formatGoalSummary(effectiveProfile.nutritionGoals)})
+            </button>
+          )}
         </div>
       </section>
 
@@ -260,6 +274,7 @@ export function RecipesPage() {
                       {match.available.length} have · {match.missing.length} need
                     </span>
                   </div>
+                  <MacroPieChart nutrition={recipe.nutrition} variant="card" className="mt-3" />
                 </div>
 
                 <div className="flex items-center gap-2 pt-3 border-t border-[#e5ede0]">

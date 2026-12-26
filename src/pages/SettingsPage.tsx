@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Loader2, Plus, Trash2, Sparkles, RotateCcw, LogIn, LogOut } from 'lucide-react';
 import { usePantry } from '../context/PantryContext';
 import { apiInterpretPreferences } from '../lib/api';
+import { NutritionGoalPicker } from '../components/NutritionGoalPicker';
 import type { HouseholdMember } from '../types';
 
 function TagListEditor({
@@ -67,7 +68,22 @@ function TagListEditor({
 }
 
 export function SettingsPage() {
-  const { state, user, updateProfile, openLoginPage, handleSignIn, handleSignOut, resetDemoData, pushToast } = usePantry();
+  const {
+    state,
+    user,
+    activeMemberId,
+    activeMember,
+    effectiveProfile,
+    setActiveMemberId,
+    setActivePage,
+    updateProfile,
+    updateActiveNutritionGoals,
+    openLoginPage,
+    handleSignIn,
+    handleSignOut,
+    resetDemoData,
+    pushToast,
+  } = usePantry();
   const [naturalText, setNaturalText] = useState('');
   const [interpreting, setInterpreting] = useState(false);
 
@@ -227,6 +243,39 @@ export function SettingsPage() {
           </div>
         </div>
 
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label htmlFor="settings-weekly-budget" className="block text-xs font-semibold text-[#56526d] mb-1">
+              Weekly grocery budget
+            </label>
+            <div className="flex gap-2">
+              <select
+                aria-label="Budget currency"
+                value={state.profile.budgetCurrency || 'GBP'}
+                onChange={(e) => updateProfile({ budgetCurrency: e.target.value as 'GBP' | 'USD' | 'EUR' })}
+                className="h-10 rounded-lg border border-[#d7e1ce] bg-white px-2.5 text-sm text-[#1d1a39]"
+              >
+                <option value="GBP">£ GBP</option>
+                <option value="USD">$ USD</option>
+                <option value="EUR">€ EUR</option>
+              </select>
+              <input
+                id="settings-weekly-budget"
+                type="number"
+                min={0}
+                max={50000}
+                step="5"
+                value={state.profile.weeklyBudget ?? 110}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n) && n >= 0) updateProfile({ weeklyBudget: n });
+                }}
+                className="h-10 flex-1 rounded-lg border border-[#d7e1ce] bg-white px-3 text-sm tabular-nums"
+              />
+            </div>
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-2">
           <TagListEditor
             label="Dietary preferences"
@@ -267,34 +316,95 @@ export function SettingsPage() {
         </div>
       </section>
 
+      {/* Daily Nutrition Goals */}
+      <section className="rounded-2xl bg-[#fcfbf6] border border-[#d7e1ce] p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+          <div>
+            <h2 className="font-display text-xl font-semibold text-[#1d1a39]">
+              {activeMember ? `${activeMember.name}'s daily nutrition goals` : 'Shared Family daily nutrition goals'}
+            </h2>
+            <p className="text-sm text-[#56526d] mt-0.5">
+              Each family profile can follow its own goal (such as Bodybuilding, Fat Cut, or Gut Health) with separate meal plan targets.
+            </p>
+          </div>
+          <div className="shrink-0">
+            <label htmlFor="settings-goal-profile" className="block text-[11px] font-semibold text-[#56526d] mb-1">
+              Editing profile
+            </label>
+            <select
+              id="settings-goal-profile"
+              value={activeMemberId}
+              onChange={(e) => setActiveMemberId(e.target.value)}
+              className="h-9 rounded-lg border border-[#d7e1ce] bg-white px-3 text-sm text-[#1d1a39]"
+            >
+              <option value="family">Shared Family</option>
+              {state.profile.householdMembers.map((member) => (
+                <option key={member.id} value={member.id}>{member.name}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <NutritionGoalPicker
+          value={effectiveProfile.nutritionGoals}
+          onChange={updateActiveNutritionGoals}
+        />
+      </section>
+
       {/* Household Profiles */}
       <section className="rounded-2xl bg-[#fcfbf6] border border-[#d7e1ce] p-6 space-y-4">
         <h2 className="font-display text-xl font-semibold text-[#1d1a39]">
           Household members ({state.profile.householdMembers.length})
         </h2>
         <div className="divide-y divide-[#e5ede0]">
-          {state.profile.householdMembers.map((m) => (
-            <div key={m.id} className="py-3 flex items-center justify-between gap-4">
-              <div>
-                <p className="text-sm font-semibold text-[#1d1a39]">
-                  {m.name} <span className="font-normal text-[#56526d]">· {m.role}</span>
-                </p>
-                <p className="text-xs text-[#56526d]">
-                  {[...m.dietary, ...m.allergies.map((a) => `No ${a}`), ...m.dislikes.map((d) => `Dislikes ${d}`)].join(' · ') || 'No restrictions'}
-                </p>
+          {state.profile.householdMembers.map((m) => {
+            const goalSummary = m.nutritionGoals
+              ? [
+                  m.nutritionGoals.archetypeLabel,
+                  m.nutritionGoals.dailyProteinGrams ? `${m.nutritionGoals.dailyProteinGrams}g protein` : null,
+                  m.nutritionGoals.dailyFiberGrams ? `${m.nutritionGoals.dailyFiberGrams}g fibre` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : 'Uses Shared Family goals';
+            const restrictionSummary =
+              [...m.dietary, ...m.allergies.map((a) => `No ${a}`), ...m.dislikes.map((d) => `Dislikes ${d}`)].join(' · ') ||
+              'No restrictions';
+            const mealCount = state.mealPlan.filter((s) => s.memberId === m.id).length;
+
+            return (
+              <div key={m.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-[#1d1a39]">
+                    {m.name} <span className="font-normal text-[#56526d]">· {m.role} · {mealCount} planned</span>
+                  </p>
+                  <p className="text-xs text-[#2e5e3e] font-medium mt-0.5">{goalSummary}</p>
+                  <p className="text-xs text-[#56526d]">{restrictionSummary}</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveMemberId(m.id);
+                      setActivePage('planner');
+                    }}
+                    className="rounded-lg border border-[#d7e1ce] bg-white px-3 py-1.5 text-xs font-medium text-[#1d1a39] hover:bg-[#e5ede0] whitespace-nowrap"
+                  >
+                    Switch to profile
+                  </button>
+                  <button
+                    onClick={() => {
+                      const next = state.profile.householdMembers.filter((x) => x.id !== m.id);
+                      updateProfile({ householdMembers: next, householdSize: Math.max(1, next.length) });
+                    }}
+                    aria-label={`Remove ${m.name}`}
+                    className="p-1.5 text-[#78748f] hover:text-[#a33226]"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
-              <button
-                onClick={() => {
-                  const next = state.profile.householdMembers.filter((x) => x.id !== m.id);
-                  updateProfile({ householdMembers: next, householdSize: Math.max(1, next.length) });
-                }}
-                aria-label={`Remove ${m.name}`}
-                className="p-1.5 text-[#78748f] hover:text-[#a33226]"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </div>
-          ))}
+            );
+          })}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-2">
           <input

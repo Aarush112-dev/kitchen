@@ -1,18 +1,26 @@
 import type {
+  BudgetCurrency,
   ChatMessage,
   DayOfWeek,
   FeedbackEntry,
+  HouseholdMember,
   KitchenArea,
   KitchenItem,
   KitchenScanResponse,
   MealPlanSlot,
   MealType,
+  MemberRecipeTweak,
   Recipe,
   ShoppingCategory,
   UserProfile,
 } from '../types';
 
-async function postJson<T>(url: string, body: unknown, timeoutMs = 60000): Promise<T> {
+async function postJson<T>(
+  url: string,
+  body: unknown,
+  timeoutMs = 60000,
+  timeoutMessage = 'The request took too long and timed out. Please try again.'
+): Promise<T> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -29,7 +37,7 @@ async function postJson<T>(url: string, body: unknown, timeoutMs = 60000): Promi
     return data as T;
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('The scan took too long and timed out. Try uploading a single clearer photo.');
+      throw new Error(timeoutMessage);
     }
     throw err;
   } finally {
@@ -42,7 +50,12 @@ export async function apiScanKitchen(
   area: KitchenArea,
   existingNames?: string[]
 ): Promise<KitchenScanResponse> {
-  return postJson<KitchenScanResponse>('/api/ai/scan-kitchen', { images, area, existingNames }, 60000);
+  return postJson<KitchenScanResponse>(
+    '/api/ai/scan-kitchen',
+    { images, area, existingNames },
+    60000,
+    'The scan took too long and timed out. Try uploading a single clearer photo.'
+  );
 }
 
 export async function apiGenerateRecipes(params: {
@@ -66,7 +79,12 @@ export async function apiAdaptRecipe(params: {
   inventory: KitchenItem[];
   profile: UserProfile;
 }): Promise<{ recipe: Omit<Recipe, 'id' | 'isFavorite'> }> {
-  return postJson('/api/ai/adapt-recipe', params);
+  return postJson(
+    '/api/ai/adapt-recipe',
+    params,
+    30000,
+    'Recipe adaptation timed out. Please try again.'
+  );
 }
 
 export async function apiGenerateWeekPlan(params: {
@@ -75,6 +93,9 @@ export async function apiGenerateWeekPlan(params: {
   mealTypes: MealType[];
   targetDay?: DayOfWeek;
   customNote?: string;
+  balanceForFamily?: boolean;
+  prioritizeInventory?: boolean;
+  mustUseItems?: string[];
 }): Promise<{
   summary: string;
   wasteSavingTips: string[];
@@ -84,7 +105,52 @@ export async function apiGenerateWeekPlan(params: {
     recipe: Omit<Recipe, 'id' | 'isFavorite'>;
   }>;
 }> {
-  return postJson('/api/ai/generate-week-plan', params);
+  return postJson(
+    '/api/ai/generate-week-plan',
+    params,
+    55000,
+    'Meal plan generation timed out. Please try again.'
+  );
+}
+
+export async function apiBalanceFamilyMeal(params: {
+  recipe: Recipe;
+  members: HouseholdMember[];
+  inventory: KitchenItem[];
+}): Promise<{
+  balanceSummary: string;
+  memberTweaks: MemberRecipeTweak[];
+}> {
+  return postJson(
+    '/api/ai/balance-family-meal',
+    params,
+    30000,
+    'Family balancing timed out. Please try again.'
+  );
+}
+
+export async function apiBalanceFamilyPlan(params: {
+  meals: Array<{
+    recipeId: string;
+    title: string;
+    ingredients: string[];
+    nutrition?: Recipe['nutrition'];
+  }>;
+  members: HouseholdMember[];
+  inventory: KitchenItem[];
+}): Promise<{
+  summary: string;
+  updates: Array<{
+    recipeId: string;
+    memberTweaks: MemberRecipeTweak[];
+  }>;
+}> {
+  return postJson(
+    '/api/ai/balance-family-plan',
+    params,
+    40000,
+    'Batch family balancing timed out. Please try again.'
+  );
 }
 
 export async function apiOptimizeShopping(params: {
@@ -96,6 +162,8 @@ export async function apiOptimizeShopping(params: {
     servings: number;
     ingredients: Array<{ name: string; quantity: string; unit: string }>;
   }>;
+  currency?: BudgetCurrency;
+  weeklyBudget?: number;
 }): Promise<{
   items: Array<{
     name: string;
@@ -103,10 +171,16 @@ export async function apiOptimizeShopping(params: {
     quantity: string;
     unit?: string;
     note?: string;
+    estimatedCost?: number;
   }>;
   notes: string[];
 }> {
-  return postJson('/api/ai/optimize-shopping', params);
+  return postJson(
+    '/api/ai/optimize-shopping',
+    params,
+    35000,
+    'Shopping optimization timed out. Please try again.'
+  );
 }
 
 export async function apiAssistantChat(params: {
@@ -120,7 +194,12 @@ export async function apiAssistantChat(params: {
   memoryUpdates: string[];
   suggestedFollowUps: string[];
 }> {
-  return postJson('/api/ai/assistant', params);
+  return postJson(
+    '/api/ai/assistant',
+    params,
+    30000,
+    'Assistant response timed out. Please try again.'
+  );
 }
 
 export async function apiInterpretPreferences(text: string): Promise<{
